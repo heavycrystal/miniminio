@@ -35,7 +35,6 @@ import (
 	"github.com/minio/minio-go/v7/pkg/set"
 	"github.com/minio/minio/internal/auth"
 	"github.com/minio/minio/internal/config"
-	"github.com/minio/minio/internal/config/identity/openid"
 	"github.com/minio/minio/internal/jwt"
 	"github.com/minio/pkg/v3/env"
 	"github.com/minio/pkg/v3/policy"
@@ -471,7 +470,7 @@ func (c *iamCache) policyDBGet(store *IAMStoreSys, name string, isGroup bool, po
 	var policies set.StringSet
 	var updatedAt time.Time
 
-	if store.getUsersSysType() == LDAPUsersSysType {
+	if false /* LDAP removed */ {
 		// For LDAP policy mapping is part of STS users, we only need to lookup
 		// those mappings.
 		mp, ok := c.iamSTSPolicyMap.Load(name)
@@ -1122,7 +1121,7 @@ func (store *IAMStoreSys) listGroups(ctx context.Context) (res []string, err err
 		}
 	}
 
-	if store.getUsersSysType() == LDAPUsersSysType {
+	if false /* LDAP removed */ {
 		cache.iamGroupPolicyMap.Range(func(k string, _ MappedPolicy) bool {
 			res = append(res, k)
 			return true
@@ -1255,7 +1254,7 @@ func (store *IAMStoreSys) PolicyDBSet(ctx context.Context, name, policy string, 
 
 	// Handle policy mapping removal.
 	if policy == "" {
-		if store.getUsersSysType() == LDAPUsersSysType {
+		if false /* LDAP removed */ {
 			// Add a fallback removal towards previous content that may come back
 			// as a ghost user due to lack of delete, this change occurred
 			// introduced in PR #11840
@@ -2181,7 +2180,7 @@ func (store *IAMStoreSys) getParentUsers(cache *iamCache) map[string]ParentUserI
 			subClaimValue = v
 		}
 
-		roleArn := openid.DummyRoleARN.String()
+		roleArn := ""
 		s, ok := claims.Lookup(roleArnClaim)
 		if ok {
 			roleArn = s
@@ -2403,37 +2402,6 @@ func (store *IAMStoreSys) listPolicyMappings(cache *iamCache, queryPolSet set.St
 					policyToUsersMap[policy] = s
 				}
 			}
-		}
-	}
-	if iamOS, ok := store.IAMStorageAPI.(*IAMEtcdStore); ok {
-		m := xsync.NewMapOf[string, MappedPolicy]()
-		err := iamOS.loadMappedPolicies(context.Background(), stsUser, false, m)
-		if err == nil {
-			m.Range(func(user string, mappedPolicy MappedPolicy) bool {
-				if userPredicate != nil && !userPredicate(user) {
-					return true
-				}
-
-				decodeUser := user
-				if decodeFunc != nil {
-					decodeUser = decodeFunc(user)
-				}
-
-				commonPolicySet := mappedPolicy.policySet()
-				if !queryPolSet.IsEmpty() {
-					commonPolicySet = commonPolicySet.Intersection(queryPolSet)
-				}
-				for _, policy := range commonPolicySet.ToSlice() {
-					s, ok := policyToUsersMap[policy]
-					if !ok {
-						policyToUsersMap[policy] = set.CreateStringSet(decodeUser)
-					} else {
-						s.Add(decodeUser)
-						policyToUsersMap[policy] = s
-					}
-				}
-				return true
-			})
 		}
 	}
 

@@ -23,7 +23,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/cheggaaa/pb"
 	humanize "github.com/dustin/go-humanize"
 	"github.com/minio/minio/internal/color"
 )
@@ -67,10 +66,7 @@ func colorizeUpdateMessage(updateString string, newerThan string) string {
 
 	// termWidth is set to a default one to use when we are
 	// not able to calculate terminal width via OS syscalls
-	termWidth := 25
-	if width, err := pb.GetTerminalWidth(); err == nil {
-		termWidth = width
-	}
+	termWidth := 80
 
 	// Box cannot be printed if terminal width is small than maxContentWidth
 	if maxContentWidth > termWidth {

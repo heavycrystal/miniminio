@@ -28,7 +28,6 @@ import (
 	"net/http"
 	"os"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -37,10 +36,8 @@ import (
 	"github.com/klauspost/compress/zip"
 	"github.com/minio/madmin-go/v3"
 	"github.com/minio/minio/internal/auth"
-	"github.com/minio/minio/internal/config/dns"
 	"github.com/minio/minio/internal/logger"
 	"github.com/minio/mux"
-	xldap "github.com/minio/pkg/v3/ldap"
 	"github.com/minio/pkg/v3/policy"
 	"github.com/puzpuzpuz/xsync/v3"
 )
@@ -281,7 +278,7 @@ func (a adminAPIHandlers) UpdateGroupMembers(w http.ResponseWriter, r *http.Requ
 			}
 		}
 
-		if globalIAMSys.LDAPConfig.Enabled() {
+		if false /* LDAP removed */ {
 			// We don't allow internal group manipulation in this API when LDAP
 			// is enabled for now.
 			err = errIAMActionNotAllowed
@@ -524,7 +521,7 @@ func (a adminAPIHandlers) AddUser(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// We don't allow internal user creation with LDAP enabled for now.
-	if globalIAMSys.LDAPConfig.Enabled() {
+	if false /* LDAP removed */ {
 		writeErrorResponseJSON(ctx, w, toAdminAPIErr(ctx, errIAMActionNotAllowed), r.URL)
 		return
 	}
@@ -702,27 +699,9 @@ func (a adminAPIHandlers) AddServiceAccount(w http.ResponseWriter, r *http.Reque
 			}
 			opts.claims[k] = v
 		}
-	} else if globalIAMSys.LDAPConfig.Enabled() {
-		// In case of LDAP we need to resolve the targetUser to a DN and
-		// query their groups:
-		opts.claims[ldapUserN] = targetUser // simple username
-		var lookupResult *xldap.DNSearchResult
-		lookupResult, targetGroups, err = globalIAMSys.LDAPConfig.LookupUserDN(targetUser)
-		if err != nil {
-			writeErrorResponseJSON(ctx, w, toAdminAPIErr(ctx, err), r.URL)
-			return
-		}
-		targetUser = lookupResult.NormDN
-		opts.claims[ldapUser] = targetUser // username DN
-		opts.claims[ldapActualUser] = lookupResult.ActualDN
-
-		// Add LDAP attributes that were looked up into the claims.
-		for attribKey, attribValue := range lookupResult.Attributes {
-			opts.claims[ldapAttribPrefix+attribKey] = attribValue
-		}
-
-		// NOTE: if not using LDAP, then internal IDP or open ID is
-		// being used - in the former, group info is enforced when
+	} else {
+		// NOTE: if not using LDAP, then internal IDP is
+		// being used - group info is enforced when
 		// generated credentials are used to make requests, and in the
 		// latter, a group notion is not supported.
 	}
@@ -1400,32 +1379,10 @@ func (a adminAPIHandlers) AccountInfoHandler(w http.ResponseWriter, r *http.Requ
 		return rd, wr
 	}
 
-	// If etcd, dns federation configured list buckets from etcd.
-	var err error
-	var buckets []BucketInfo
-	if globalDNSConfig != nil && globalBucketFederation {
-		dnsBuckets, err := globalDNSConfig.List()
-		if err != nil && !IsErrIgnored(err,
-			dns.ErrNoEntriesFound,
-			dns.ErrDomainMissing) {
-			writeErrorResponseJSON(ctx, w, toAdminAPIErr(ctx, err), r.URL)
-			return
-		}
-		for _, dnsRecords := range dnsBuckets {
-			buckets = append(buckets, BucketInfo{
-				Name:    dnsRecords[0].Key,
-				Created: dnsRecords[0].CreationDate,
-			})
-		}
-		sort.Slice(buckets, func(i, j int) bool {
-			return buckets[i].Name < buckets[j].Name
-		})
-	} else {
-		buckets, err = objectAPI.ListBuckets(ctx, BucketOptions{Cached: true})
-		if err != nil {
-			writeErrorResponseJSON(ctx, w, toAdminAPIErr(ctx, err), r.URL)
-			return
-		}
+	buckets, err := objectAPI.ListBuckets(ctx, BucketOptions{Cached: true})
+	if err != nil {
+		writeErrorResponseJSON(ctx, w, toAdminAPIErr(ctx, err), r.URL)
+		return
 	}
 
 	accountName := cred.AccessKey
@@ -1813,37 +1770,6 @@ func (a adminAPIHandlers) SetPolicyForUserOrGroup(w http.ResponseWriter, r *http
 	}
 
 	userType := regUser
-	if globalIAMSys.GetUsersSysType() == LDAPUsersSysType {
-		userType = stsUser
-
-		// Validate that the user or group exists in LDAP and use the normalized
-		// form of the entityName (which will be an LDAP DN).
-		var err error
-		if isGroup {
-			var foundGroupDN *xldap.DNSearchResult
-			var underBaseDN bool
-			if foundGroupDN, underBaseDN, err = globalIAMSys.LDAPConfig.GetValidatedGroupDN(nil, entityName); err != nil {
-				iamLogIf(ctx, err)
-			} else if foundGroupDN == nil || !underBaseDN {
-				err = errNoSuchGroup
-			} else {
-				entityName = foundGroupDN.NormDN
-			}
-		} else {
-			var foundUserDN *xldap.DNSearchResult
-			if foundUserDN, err = globalIAMSys.LDAPConfig.GetValidatedDNForUsername(entityName); err != nil {
-				iamLogIf(ctx, err)
-			} else if foundUserDN == nil {
-				err = errNoSuchUser
-			} else {
-				entityName = foundUserDN.NormDN
-			}
-		}
-		if err != nil {
-			writeErrorResponseJSON(ctx, w, toAdminAPIErr(ctx, err), r.URL)
-			return
-		}
-	}
 
 	updatedAt, err := globalIAMSys.PolicyDBSet(ctx, entityName, policyName, userType, isGroup)
 	if err != nil {
@@ -1955,7 +1881,7 @@ func (a adminAPIHandlers) AttachDetachPolicyBuiltin(w http.ResponseWriter, r *ht
 	updatedAt, addedOrRemoved, _, err := globalIAMSys.PolicyDBUpdateBuiltin(ctx, isAttach, par)
 	if err != nil {
 		if err == errNoSuchUser || err == errNoSuchGroup {
-			if globalIAMSys.LDAPConfig.Enabled() {
+			if false /* LDAP removed */ {
 				// When LDAP is enabled, warn user that they are using the wrong
 				// API. FIXME: error can be no such group as well - fix errNoSuchUserLDAPWarn
 				writeErrorResponseJSON(ctx, w, toAdminAPIErr(ctx, errNoSuchUserLDAPWarn), r.URL)
@@ -2635,7 +2561,7 @@ func (a adminAPIHandlers) importIAM(w http.ResponseWriter, r *http.Request, apiV
 			}
 
 			// Validations for LDAP enabled deployments.
-			if globalIAMSys.LDAPConfig.Enabled() {
+			if false /* LDAP removed */ {
 				skippedAccessKeys, err := globalIAMSys.NormalizeLDAPAccessKeypairs(ctx, serviceAcctReqs)
 				skipped.ServiceAccounts = append(skipped.ServiceAccounts, skippedAccessKeys...)
 				if err != nil {
@@ -2770,7 +2696,7 @@ func (a adminAPIHandlers) importIAM(w http.ResponseWriter, r *http.Request, apiV
 			}
 
 			// Validations for LDAP enabled deployments.
-			if globalIAMSys.LDAPConfig.Enabled() {
+			if false /* LDAP removed */ {
 				isGroup := true
 				skippedDN, err := globalIAMSys.NormalizeLDAPMappingImport(ctx, isGroup, grpPolicyMap)
 				skipped.Groups = append(skipped.Groups, skippedDN...)
@@ -2821,7 +2747,7 @@ func (a adminAPIHandlers) importIAM(w http.ResponseWriter, r *http.Request, apiV
 			}
 
 			// Validations for LDAP enabled deployments.
-			if globalIAMSys.LDAPConfig.Enabled() {
+			if false /* LDAP removed */ {
 				isGroup := true
 				skippedDN, err := globalIAMSys.NormalizeLDAPMappingImport(ctx, !isGroup, userPolicyMap)
 				skipped.Users = append(skipped.Users, skippedDN...)
@@ -2958,12 +2884,6 @@ func commonAddServiceAccount(r *http.Request, ldap bool) (context.Context, auth.
 	}
 
 	denyOnly := (targetUser == cred.AccessKey || targetUser == cred.ParentUser)
-	if ldap && !denyOnly {
-		res, _ := globalIAMSys.LDAPConfig.GetValidatedDNForUsername(targetUser)
-		if res != nil && res.NormDN == cred.ParentUser {
-			denyOnly = true
-		}
-	}
 
 	// Check if action is allowed if creating access key for another user
 	// Check if action is explicitly denied if for self

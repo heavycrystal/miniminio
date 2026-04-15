@@ -23,9 +23,10 @@ import (
 	"net/http"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 
-	consoleapi "github.com/minio/console/api"
+	consoleapi "github.com/minio/minio/internal/console/api"
 	"github.com/minio/dnscache"
 	"github.com/minio/madmin-go/v3"
 	"github.com/minio/minio-go/v7"
@@ -37,22 +38,15 @@ import (
 	"github.com/minio/minio/internal/grid"
 	"github.com/minio/minio/internal/handlers"
 	"github.com/minio/minio/internal/kms"
-	"go.uber.org/atomic"
 
 	"github.com/dustin/go-humanize"
 	"github.com/minio/minio/internal/auth"
-	"github.com/minio/minio/internal/config/callhome"
 	"github.com/minio/minio/internal/config/compress"
 	"github.com/minio/minio/internal/config/dns"
 	"github.com/minio/minio/internal/config/drive"
-	idplugin "github.com/minio/minio/internal/config/identity/plugin"
-	polplugin "github.com/minio/minio/internal/config/policy/plugin"
 	"github.com/minio/minio/internal/config/storageclass"
-	"github.com/minio/minio/internal/config/subnet"
 	xhttp "github.com/minio/minio/internal/http"
-	etcd "go.etcd.io/etcd/client/v3"
 
-	levent "github.com/minio/minio/internal/config/lambda/event"
 	"github.com/minio/minio/internal/event"
 	"github.com/minio/minio/internal/pubsub"
 	"github.com/minio/pkg/v3/certs"
@@ -156,9 +150,6 @@ type serverCtxt struct {
 
 	RootUser, RootPwd string
 
-	FTP  []string
-	SFTP []string
-
 	MemLimit uint64
 
 	UserTimeout         time.Duration
@@ -230,7 +221,6 @@ var (
 
 	globalEventNotifier    *EventNotifier
 	globalNotifyTargetList *event.TargetList
-	globalLambdaTargetList *levent.TargetList
 
 	globalBucketMetadataSys *BucketMetadataSys
 	globalBucketMonitor     *bandwidth.Monitor
@@ -246,8 +236,6 @@ var (
 	globalAPIConfig = apiConfig{listQuorum: "strict", rootAccess: true}
 
 	globalStorageClass storageclass.Config
-
-	globalAuthNPlugin *idplugin.AuthNPlugin
 
 	// CA root certificates, a nil value means system certs pool will be used
 	globalRootCAs *x509.CertPool
@@ -282,12 +270,6 @@ var (
 	globalLocalNodeName    string
 	globalLocalNodeNameHex string
 	globalNodeNamesHex     = make(map[string]struct{})
-
-	// The global subnet config
-	globalSubnetConfig subnet.Config
-
-	// The global callhome config
-	globalCallhomeConfig callhome.Config
 
 	// The global drive config
 	globalDriveConfig drive.Config
@@ -324,20 +306,13 @@ var (
 	globalBucketQuotaSys      *BucketQuotaSys
 	globalBucketVersioningSys *BucketVersioningSys
 
-	// Allocated etcd endpoint for config and bucket DNS.
-	globalEtcdClient *etcd.Client
-
 	// Cluster replication manager.
 	globalSiteReplicationSys SiteReplicationSys
 
 	// Cluster replication resync metrics
 	globalSiteResyncMetrics *siteResyncMetrics
 
-	// Is set to true when Bucket federation is requested
-	// and is 'true' when etcdConfig.PathPrefix is empty
-	globalBucketFederation bool
-
-	// Allocated DNS config wrapper over etcd client.
+	// Allocated DNS config wrapper.
 	globalDNSConfig dns.Store
 
 	// GlobalKMS initialized KMS configuration
@@ -360,9 +335,6 @@ var (
 
 	// Some standard content-types which we strictly dis-allow for compression.
 	standardExcludeCompressContentTypes = []string{"video/*", "audio/*", "application/zip", "application/x-gzip", "application/x-zip-compressed", " application/x-compress", "application/x-spoon"}
-
-	// AuthZ Plugin system.
-	globalAuthZPlugin *polplugin.AuthZPlugin
 
 	// Deployment ID - unique per deployment
 	globalDeploymentIDPtr atomic.Pointer[string]
@@ -397,7 +369,7 @@ var (
 
 	globalForwarder *handlers.Forwarder
 
-	globalTierConfigMgr *TierConfigMgr
+	globalTierConfigMgr *TierConfigMgr // stub: tiering has been removed
 
 	globalConsoleSrv *consoleapi.Server
 
@@ -453,39 +425,16 @@ var (
 	// Set last client perf extra time (get lock, and validate)
 	globalLastClientPerfExtraTime int64
 
-	// Captures all batch jobs metrics globally
-	globalBatchJobsMetrics batchJobMetrics
-
 	// Indicates if server was started as `--address ":0"`
 	globalDynamicAPIPort bool
 
 	// Add new variable global values here.
 )
 
-var globalAuthPluginMutex sync.Mutex
-
-func newGlobalAuthNPluginFn() *idplugin.AuthNPlugin {
-	globalAuthPluginMutex.Lock()
-	defer globalAuthPluginMutex.Unlock()
-	return globalAuthNPlugin
+// newGlobalAuthZPluginFn always returns nil since AuthZ plugin support has been removed.
+func newGlobalAuthZPluginFn() any {
+	return nil
 }
 
-func newGlobalAuthZPluginFn() *polplugin.AuthZPlugin {
-	globalAuthPluginMutex.Lock()
-	defer globalAuthPluginMutex.Unlock()
-	return globalAuthZPlugin
-}
-
-func setGlobalAuthNPlugin(authn *idplugin.AuthNPlugin) {
-	globalAuthPluginMutex.Lock()
-	globalAuthNPlugin = authn
-	globalAuthPluginMutex.Unlock()
-}
-
-func setGlobalAuthZPlugin(authz *polplugin.AuthZPlugin) {
-	globalAuthPluginMutex.Lock()
-	globalAuthZPlugin = authz
-	globalAuthPluginMutex.Unlock()
-}
 
 var errSelfTestFailure = errors.New("self test failed. unsafe to start server")

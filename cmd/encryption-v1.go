@@ -35,7 +35,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/minio/kms-go/kes"
 	"github.com/minio/minio/internal/crypto"
 	"github.com/minio/minio/internal/etag"
 	"github.com/minio/minio/internal/hash"
@@ -394,7 +393,7 @@ func newEncryptMetadata(ctx context.Context, kind crypto.Type, keyID string, key
 			AssociatedData: kmsCtx,
 		})
 		if err != nil {
-			if errors.Is(err, kes.ErrKeyNotFound) {
+			if errors.Is(err, kms.ErrKeyNotFound) {
 				return crypto.ObjectKey{}, errKMSKeyNotFound
 			}
 			return crypto.ObjectKey{}, err

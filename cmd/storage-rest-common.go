@@ -68,10 +68,8 @@ const (
 	storageRESTForceDelete      = "fdel"
 	storageRESTGlob             = "glob"
 	storageRESTMetrics          = "metrics"
-	storageRESTDriveQuorum      = "dquorum"
 	storageRESTOrigVolume       = "ovol"
 	storageRESTInclFreeVersions = "incl-fv"
-	storageRESTRange            = "rng"
 )
 
 type nsScannerOptions struct {

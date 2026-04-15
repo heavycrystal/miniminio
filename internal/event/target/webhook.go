@@ -42,6 +42,8 @@ import (
 	xnet "github.com/minio/pkg/v3/net"
 )
 
+const storePrefix = "minio"
+
 // Webhook constants
 const (
 	WebhookEndpoint   = "endpoint"

@@ -21,7 +21,7 @@ import (
 	"net"
 	"net/http"
 
-	consoleapi "github.com/minio/console/api"
+	consoleapi "github.com/minio/minio/internal/console/api"
 	xhttp "github.com/minio/minio/internal/http"
 	"github.com/minio/mux"
 	"github.com/minio/pkg/v3/wildcard"
@@ -364,10 +364,6 @@ func registerAPIRouter(router *mux.Router) {
 		router.Methods(http.MethodGet).Path("/{object:.+}").
 			HandlerFunc(s3APIMiddleware(api.GetObjectLegalHoldHandler)).
 			Queries("legal-hold", "")
-		// GetObject with lambda ARNs
-		router.Methods(http.MethodGet).Path("/{object:.+}").
-			HandlerFunc(s3APIMiddleware(api.GetObjectLambdaHandler, traceHdrsS3HFlag)).
-			Queries("lambdaArn", "{lambdaArn:.*}")
 		// GetObject
 		router.Methods(http.MethodGet).Path("/{object:.+}").
 			HandlerFunc(s3APIMiddleware(api.GetObjectHandler, traceHdrsS3HFlag))

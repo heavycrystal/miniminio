@@ -38,7 +38,6 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -84,7 +83,7 @@ const (
 
 // ServerUpdateV2Handler - POST /minio/admin/v3/update?updateURL={updateURL}&type=2
 // ----------
-// updates all minio servers and restarts them gracefully.
+// Self-update functionality has been removed. This handler always returns MethodNotAllowed.
 func (a adminAPIHandlers) ServerUpdateV2Handler(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
@@ -93,234 +92,12 @@ func (a adminAPIHandlers) ServerUpdateV2Handler(w http.ResponseWriter, r *http.R
 		return
 	}
 
-	if globalInplaceUpdateDisabled {
-		writeErrorResponseJSON(ctx, w, errorCodes.ToAPIErr(ErrMethodNotAllowed), r.URL)
-		return
-	}
-
-	if currentReleaseTime.IsZero() || currentReleaseTime.Equal(timeSentinel) {
-		apiErr := errorCodes.ToAPIErr(ErrMethodNotAllowed)
-		apiErr.Description = fmt.Sprintf("unable to perform in-place update, release time is unrecognized: %s", currentReleaseTime)
-		writeErrorResponseJSON(ctx, w, apiErr, r.URL)
-		return
-	}
-
-	vars := mux.Vars(r)
-	updateURL := vars["updateURL"]
-	dryRun := r.Form.Get("dry-run") == "true"
-
-	mode := getMinioMode()
-	if updateURL == "" {
-		updateURL = minioReleaseInfoURL
-		if runtime.GOOS == globalWindowsOSName {
-			updateURL = minioReleaseWindowsInfoURL
-		}
-	}
-
-	local := globalLocalNodeName
-	if local == "" {
-		local = "127.0.0.1"
-	}
-
-	u, err := url.Parse(updateURL)
-	if err != nil {
-		writeErrorResponseJSON(ctx, w, toAdminAPIErr(ctx, err), r.URL)
-		return
-	}
-
-	content, err := downloadReleaseURL(u, updateTimeout, mode)
-	if err != nil {
-		writeErrorResponseJSON(ctx, w, toAdminAPIErr(ctx, err), r.URL)
-		return
-	}
-
-	sha256Sum, lrTime, releaseInfo, err := parseReleaseData(content)
-	if err != nil {
-		writeErrorResponseJSON(ctx, w, toAdminAPIErr(ctx, err), r.URL)
-		return
-	}
-
-	updateStatus := madmin.ServerUpdateStatusV2{
-		DryRun:  dryRun,
-		Results: make([]madmin.ServerPeerUpdateStatus, 0, len(globalNotificationSys.allPeerClients)),
-	}
-	peerResults := make(map[string]madmin.ServerPeerUpdateStatus, len(globalNotificationSys.allPeerClients))
-	failedClients := make(map[int]bool, len(globalNotificationSys.allPeerClients))
-
-	if lrTime.Sub(currentReleaseTime) <= 0 {
-		updateStatus.Results = append(updateStatus.Results, madmin.ServerPeerUpdateStatus{
-			Host:           local,
-			Err:            fmt.Sprintf("server is running the latest version: %s", Version),
-			CurrentVersion: Version,
-		})
-
-		for _, client := range globalNotificationSys.peerClients {
-			updateStatus.Results = append(updateStatus.Results, madmin.ServerPeerUpdateStatus{
-				Host:           client.String(),
-				Err:            fmt.Sprintf("server is running the latest version: %s", Version),
-				CurrentVersion: Version,
-			})
-		}
-
-		// Marshal API response
-		jsonBytes, err := json.Marshal(updateStatus)
-		if err != nil {
-			writeErrorResponseJSON(ctx, w, toAdminAPIErr(ctx, err), r.URL)
-			return
-		}
-
-		writeSuccessResponseJSON(w, jsonBytes)
-		return
-	}
-
-	u.Path = path.Dir(u.Path) + SlashSeparator + releaseInfo
-	// Download Binary Once
-	binC, bin, err := downloadBinary(u, mode)
-	if err != nil {
-		adminLogIf(ctx, fmt.Errorf("server update failed with %w", err))
-		writeErrorResponseJSON(ctx, w, toAdminAPIErr(ctx, err), r.URL)
-		return
-	}
-
-	if globalIsDistErasure {
-		// Push binary to other servers
-		for idx, nerr := range globalNotificationSys.VerifyBinary(ctx, u, sha256Sum, releaseInfo, binC) {
-			if nerr.Err != nil {
-				peerResults[nerr.Host.String()] = madmin.ServerPeerUpdateStatus{
-					Host:           nerr.Host.String(),
-					Err:            nerr.Err.Error(),
-					CurrentVersion: Version,
-				}
-				failedClients[idx] = true
-			} else {
-				peerResults[nerr.Host.String()] = madmin.ServerPeerUpdateStatus{
-					Host:           nerr.Host.String(),
-					CurrentVersion: Version,
-					UpdatedVersion: lrTime.Format(MinioReleaseTagTimeLayout),
-				}
-			}
-		}
-	}
-
-	if err = verifyBinary(u, sha256Sum, releaseInfo, mode, bytes.NewReader(bin)); err != nil {
-		peerResults[local] = madmin.ServerPeerUpdateStatus{
-			Host:           local,
-			Err:            err.Error(),
-			CurrentVersion: Version,
-		}
-	} else {
-		peerResults[local] = madmin.ServerPeerUpdateStatus{
-			Host:           local,
-			CurrentVersion: Version,
-			UpdatedVersion: lrTime.Format(MinioReleaseTagTimeLayout),
-		}
-	}
-
-	if !dryRun {
-		if globalIsDistErasure {
-			ng := WithNPeers(len(globalNotificationSys.peerClients))
-			for idx, client := range globalNotificationSys.peerClients {
-				if failedClients[idx] {
-					continue
-				}
-				client := client
-				ng.Go(ctx, func() error {
-					return client.CommitBinary(ctx)
-				}, idx, *client.host)
-			}
-
-			for _, nerr := range ng.Wait() {
-				if nerr.Err != nil {
-					prs, ok := peerResults[nerr.Host.String()]
-					if ok {
-						prs.Err = nerr.Err.Error()
-						peerResults[nerr.Host.String()] = prs
-					} else {
-						peerResults[nerr.Host.String()] = madmin.ServerPeerUpdateStatus{
-							Host:           nerr.Host.String(),
-							Err:            nerr.Err.Error(),
-							CurrentVersion: Version,
-							UpdatedVersion: lrTime.Format(MinioReleaseTagTimeLayout),
-						}
-					}
-				}
-			}
-		}
-		prs := peerResults[local]
-		if prs.Err == "" {
-			if err = commitBinary(); err != nil {
-				prs.Err = err.Error()
-			}
-			peerResults[local] = prs
-		}
-	}
-
-	prs, ok := peerResults[local]
-	if ok {
-		prs.WaitingDrives = waitingDrivesNode()
-		peerResults[local] = prs
-	}
-
-	if globalIsDistErasure {
-		// Notify all other MinIO peers signal service.
-		startTime := time.Now().Add(restartUpdateDelay)
-		ng := WithNPeers(len(globalNotificationSys.peerClients))
-		for idx, client := range globalNotificationSys.peerClients {
-			if failedClients[idx] {
-				continue
-			}
-			client := client
-			ng.Go(ctx, func() error {
-				prs, ok := peerResults[client.String()]
-				// We restart only on success, not for any failures.
-				if ok && prs.Err == "" {
-					return client.SignalService(serviceRestart, "", dryRun, &startTime)
-				}
-				return nil
-			}, idx, *client.host)
-		}
-
-		for _, nerr := range ng.Wait() {
-			if nerr.Err != nil {
-				waitingDrives := map[string]madmin.DiskMetrics{}
-				jerr := json.Unmarshal([]byte(nerr.Err.Error()), &waitingDrives)
-				if jerr == nil {
-					prs, ok := peerResults[nerr.Host.String()]
-					if ok {
-						prs.WaitingDrives = waitingDrives
-						peerResults[nerr.Host.String()] = prs
-					}
-					continue
-				}
-			}
-		}
-	}
-
-	for _, pr := range peerResults {
-		updateStatus.Results = append(updateStatus.Results, pr)
-	}
-
-	// Marshal API response
-	jsonBytes, err := json.Marshal(updateStatus)
-	if err != nil {
-		writeErrorResponseJSON(ctx, w, toAdminAPIErr(ctx, err), r.URL)
-		return
-	}
-
-	writeSuccessResponseJSON(w, jsonBytes)
-
-	if !dryRun {
-		prs, ok := peerResults[local]
-		// We restart only on success, not for any failures.
-		if ok && prs.Err == "" {
-			globalServiceSignalCh <- serviceRestart
-		}
-	}
+	writeErrorResponseJSON(ctx, w, errorCodes.ToAPIErr(ErrMethodNotAllowed), r.URL)
 }
 
 // ServerUpdateHandler - POST /minio/admin/v3/update?updateURL={updateURL}
 // ----------
-// updates all minio servers and restarts them gracefully.
+// Self-update functionality has been removed. This handler always returns MethodNotAllowed.
 func (a adminAPIHandlers) ServerUpdateHandler(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
@@ -329,133 +106,7 @@ func (a adminAPIHandlers) ServerUpdateHandler(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	if globalInplaceUpdateDisabled || currentReleaseTime.IsZero() {
-		// if MINIO_UPDATE=off - inplace update is disabled, mostly in containers.
-		writeErrorResponseJSON(ctx, w, errorCodes.ToAPIErr(ErrMethodNotAllowed), r.URL)
-		return
-	}
-
-	vars := mux.Vars(r)
-	updateURL := vars["updateURL"]
-	mode := getMinioMode()
-	if updateURL == "" {
-		updateURL = minioReleaseInfoURL
-		if runtime.GOOS == globalWindowsOSName {
-			updateURL = minioReleaseWindowsInfoURL
-		}
-	}
-
-	u, err := url.Parse(updateURL)
-	if err != nil {
-		writeErrorResponseJSON(ctx, w, toAdminAPIErr(ctx, err), r.URL)
-		return
-	}
-
-	content, err := downloadReleaseURL(u, updateTimeout, mode)
-	if err != nil {
-		writeErrorResponseJSON(ctx, w, toAdminAPIErr(ctx, err), r.URL)
-		return
-	}
-
-	sha256Sum, lrTime, releaseInfo, err := parseReleaseData(content)
-	if err != nil {
-		writeErrorResponseJSON(ctx, w, toAdminAPIErr(ctx, err), r.URL)
-		return
-	}
-
-	if lrTime.Sub(currentReleaseTime) <= 0 {
-		updateStatus := madmin.ServerUpdateStatus{
-			CurrentVersion: Version,
-			UpdatedVersion: Version,
-		}
-
-		// Marshal API response
-		jsonBytes, err := json.Marshal(updateStatus)
-		if err != nil {
-			writeErrorResponseJSON(ctx, w, toAdminAPIErr(ctx, err), r.URL)
-			return
-		}
-
-		writeSuccessResponseJSON(w, jsonBytes)
-		return
-	}
-
-	u.Path = path.Dir(u.Path) + SlashSeparator + releaseInfo
-
-	// Download Binary Once
-	binC, bin, err := downloadBinary(u, mode)
-	if err != nil {
-		adminLogIf(ctx, fmt.Errorf("server update failed with %w", err))
-		writeErrorResponseJSON(ctx, w, toAdminAPIErr(ctx, err), r.URL)
-		return
-	}
-
-	// Push binary to other servers
-	for _, nerr := range globalNotificationSys.VerifyBinary(ctx, u, sha256Sum, releaseInfo, binC) {
-		if nerr.Err != nil {
-			err := AdminError{
-				Code:       AdminUpdateApplyFailure,
-				Message:    nerr.Err.Error(),
-				StatusCode: http.StatusInternalServerError,
-			}
-			logger.GetReqInfo(ctx).SetTags("peerAddress", nerr.Host.String())
-			adminLogIf(ctx, fmt.Errorf("server update failed with %w", err))
-			writeErrorResponseJSON(ctx, w, toAdminAPIErr(ctx, err), r.URL)
-			return
-		}
-	}
-
-	err = verifyBinary(u, sha256Sum, releaseInfo, mode, bytes.NewReader(bin))
-	if err != nil {
-		adminLogIf(ctx, fmt.Errorf("server update failed with %w", err))
-		writeErrorResponseJSON(ctx, w, toAdminAPIErr(ctx, err), r.URL)
-		return
-	}
-
-	for _, nerr := range globalNotificationSys.CommitBinary(ctx) {
-		if nerr.Err != nil {
-			err := AdminError{
-				Code:       AdminUpdateApplyFailure,
-				Message:    nerr.Err.Error(),
-				StatusCode: http.StatusInternalServerError,
-			}
-			logger.GetReqInfo(ctx).SetTags("peerAddress", nerr.Host.String())
-			adminLogIf(ctx, fmt.Errorf("server update failed with %w", err))
-			writeErrorResponseJSON(ctx, w, toAdminAPIErr(ctx, err), r.URL)
-			return
-		}
-	}
-
-	err = commitBinary()
-	if err != nil {
-		adminLogIf(ctx, fmt.Errorf("server update failed with %w", err))
-		writeErrorResponseJSON(ctx, w, toAdminAPIErr(ctx, err), r.URL)
-		return
-	}
-
-	updateStatus := madmin.ServerUpdateStatus{
-		CurrentVersion: Version,
-		UpdatedVersion: lrTime.Format(MinioReleaseTagTimeLayout),
-	}
-
-	// Marshal API response
-	jsonBytes, err := json.Marshal(updateStatus)
-	if err != nil {
-		writeErrorResponseJSON(ctx, w, toAdminAPIErr(ctx, err), r.URL)
-		return
-	}
-
-	writeSuccessResponseJSON(w, jsonBytes)
-
-	// Notify all other MinIO peers signal service.
-	for _, nerr := range globalNotificationSys.SignalService(serviceRestart) {
-		if nerr.Err != nil {
-			logger.GetReqInfo(ctx).SetTags("peerAddress", nerr.Host.String())
-			adminLogIf(ctx, nerr.Err)
-		}
-	}
-
-	globalServiceSignalCh <- serviceRestart
+	writeErrorResponseJSON(ctx, w, errorCodes.ToAPIErr(ErrMethodNotAllowed), r.URL)
 }
 
 // ServiceHandler - POST /minio/admin/v3/service?action={action}
@@ -2368,24 +2019,11 @@ func getPoolsInfo(ctx context.Context, allDisks []madmin.Disk) (map[int]map[int]
 func getServerInfo(ctx context.Context, pools, metrics bool, r *http.Request) madmin.InfoMessage {
 	const operationTimeout = 10 * time.Second
 	ldap := madmin.LDAP{}
-	if globalIAMSys.LDAPConfig.Enabled() {
-		ldapConn, err := globalIAMSys.LDAPConfig.LDAP.Connect()
-		//nolint:gocritic
-		if err != nil {
-			ldap.Status = string(madmin.ItemOffline)
-		} else if ldapConn == nil {
-			ldap.Status = "Not Configured"
-		} else {
-			// Close ldap connection to avoid leaks.
-			ldapConn.Close()
-			ldap.Status = string(madmin.ItemOnline)
-		}
-	}
 
 	log, audit := fetchLoggerInfo(ctx)
 
 	// Get the notification target info
-	notifyTarget := fetchLambdaInfo()
+	notifyTarget := fetchNotifyInfo()
 
 	local := getLocalServerProperty(globalEndpoints, r, metrics)
 	servers := globalNotificationSys.ServerInfo(ctx, metrics)
@@ -3037,7 +2675,7 @@ func (a adminAPIHandlers) ServerInfoHandler(w http.ResponseWriter, r *http.Reque
 	writeSuccessResponseJSON(w, jsonBytes)
 }
 
-func fetchLambdaInfo() []map[string][]madmin.TargetIDStatus {
+func fetchNotifyInfo() []map[string][]madmin.TargetIDStatus {
 	lambdaMap := make(map[string][]madmin.TargetIDStatus)
 
 	for _, tgt := range globalEventNotifier.Targets() {

@@ -382,7 +382,7 @@ func TestIsReqAuthenticated(t *testing.T) {
 
 	globalActiveCred = creds
 
-	globalIAMSys.Init(ctx, objLayer, globalEtcdClient, 2*time.Second)
+	globalIAMSys.Init(ctx, objLayer, 2*time.Second)
 
 	// List of test cases for validating http request authentication.
 	testCases := []struct {
@@ -473,7 +473,7 @@ func TestValidateAdminSignature(t *testing.T) {
 	}
 	globalActiveCred = creds
 
-	globalIAMSys.Init(ctx, objLayer, globalEtcdClient, 2*time.Second)
+	globalIAMSys.Init(ctx, objLayer, 2*time.Second)
 
 	testCases := []struct {
 		AccessKey string

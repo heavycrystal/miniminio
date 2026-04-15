@@ -200,7 +200,7 @@ func prepareFS(ctx context.Context) (ObjectLayer, string, error) {
 
 	initAllSubsystems(ctx)
 
-	globalIAMSys.Init(ctx, obj, globalEtcdClient, 2*time.Second)
+	globalIAMSys.Init(ctx, obj, 2*time.Second)
 	return obj, fsDirs[0], nil
 }
 
@@ -377,11 +377,9 @@ func initTestServerWithBackend(ctx context.Context, t TestErrHandler, testServer
 
 	initAllSubsystems(ctx)
 
-	globalEtcdClient = nil
-
 	initConfigSubsystem(ctx, objLayer)
 
-	globalIAMSys.Init(ctx, objLayer, globalEtcdClient, 2*time.Second)
+	globalIAMSys.Init(ctx, objLayer, 2*time.Second)
 
 	globalEventNotifier.InitBucketTargets(ctx, objLayer)
 
@@ -1545,7 +1543,7 @@ func initAPIHandlerTest(ctx context.Context, obj ObjectLayer, endpoints []string
 
 	initConfigSubsystem(ctx, obj)
 
-	globalIAMSys.Init(ctx, obj, globalEtcdClient, 2*time.Second)
+	globalIAMSys.Init(ctx, obj, 2*time.Second)
 
 	// get random bucket name.
 	bucketName := getRandomBucketName()
@@ -1858,7 +1856,7 @@ func ExecObjectLayerTest(t TestErrHandler, objTest objTestType) {
 			t.Fatal("Unexpected error", err)
 		}
 		initConfigSubsystem(ctx, objLayer)
-		globalIAMSys.Init(ctx, objLayer, globalEtcdClient, 2*time.Second)
+		globalIAMSys.Init(ctx, objLayer, 2*time.Second)
 
 		// Executing the object layer tests for single node setup.
 		objTest(objLayer, ErasureSDStr, t)
@@ -1883,7 +1881,7 @@ func ExecObjectLayerTest(t TestErrHandler, objTest objTestType) {
 		}
 		setObjectLayer(objLayer)
 		initConfigSubsystem(ctx, objLayer)
-		globalIAMSys.Init(ctx, objLayer, globalEtcdClient, 2*time.Second)
+		globalIAMSys.Init(ctx, objLayer, 2*time.Second)
 
 		// Executing the object layer tests for Erasure.
 		objTest(objLayer, ErasureTestStr, t)
@@ -1915,7 +1913,7 @@ func ExecObjectLayerTestWithDirs(t TestErrHandler, objTest objTestTypeWithDirs) 
 	}
 	setObjectLayer(objLayer)
 	initConfigSubsystem(ctx, objLayer)
-	globalIAMSys.Init(ctx, objLayer, globalEtcdClient, 2*time.Second)
+	globalIAMSys.Init(ctx, objLayer, 2*time.Second)
 
 	// Executing the object layer tests for Erasure.
 	objTest(objLayer, ErasureTestStr, fsDirs, t)

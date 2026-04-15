@@ -30,7 +30,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -40,14 +39,11 @@ import (
 	"github.com/dustin/go-humanize"
 	fcolor "github.com/fatih/color"
 	"github.com/go-openapi/loads"
-	"github.com/inconshreveable/mousetrap"
 	dns2 "github.com/miekg/dns"
 	"github.com/minio/cli"
-	consoleapi "github.com/minio/console/api"
-	"github.com/minio/console/api/operations"
-	consoleoauth2 "github.com/minio/console/pkg/auth/idp/oauth2"
-	consoleCerts "github.com/minio/console/pkg/certs"
-	"github.com/minio/kms-go/kes"
+	consoleapi "github.com/minio/minio/internal/console/api"
+	"github.com/minio/minio/internal/console/api/operations"
+	consoleCerts "github.com/minio/minio/internal/console/pkg/certs"
 	"github.com/minio/madmin-go/v3"
 	"github.com/minio/minio-go/v7"
 	"github.com/minio/minio-go/v7/pkg/set"
@@ -78,16 +74,6 @@ func init() {
 		color.TurnOff()
 	}
 
-	if runtime.GOOS == "windows" {
-		if mousetrap.StartedByExplorer() {
-			fmt.Printf("Don't double-click %s\n", os.Args[0])
-			fmt.Println("You need to open cmd.exe/PowerShell and run it from the command line")
-			fmt.Println("Refer to the docs here on how to run it as a Windows Service https://github.com/minio/minio-service/tree/master/windows")
-			fmt.Println("Press the Enter Key to Exit")
-			fmt.Scanln()
-			os.Exit(1)
-		}
-	}
 
 	logger.Init(GOPATH, GOROOT)
 	logger.RegisterError(config.FmtError)
@@ -161,10 +147,6 @@ func minioConfigToConsoleFeatures() {
 			os.Setenv("CONSOLE_PROMETHEUS_AUTH_TOKEN", value)
 		}
 	}
-	// Enable if LDAP is enabled.
-	if globalIAMSys.LDAPConfig.Enabled() {
-		os.Setenv("CONSOLE_LDAP_ENABLED", config.EnableOn)
-	}
 	// Handle animation in welcome page
 	if value := env.Get(config.EnvBrowserLoginAnimation, "on"); value != "" {
 		os.Setenv("CONSOLE_ANIMATED_LOGIN", value)
@@ -200,34 +182,8 @@ func minioConfigToConsoleFeatures() {
 		os.Setenv("CONSOLE_SECURE_REFERRER_POLICY", valueRefer)
 	}
 
-	globalSubnetConfig.ApplyEnv()
 }
 
-func buildOpenIDConsoleConfig() consoleoauth2.OpenIDPCfg {
-	pcfgs := globalIAMSys.OpenIDConfig.ProviderCfgs
-	m := make(map[string]consoleoauth2.ProviderConfig, len(pcfgs))
-	for name, cfg := range pcfgs {
-		callback := getConsoleEndpoints()[0] + "/oauth_callback"
-		if cfg.RedirectURI != "" {
-			callback = cfg.RedirectURI
-		}
-		m[name] = consoleoauth2.ProviderConfig{
-			URL:                     cfg.URL.String(),
-			DisplayName:             cfg.DisplayName,
-			ClientID:                cfg.ClientID,
-			ClientSecret:            cfg.ClientSecret,
-			HMACSalt:                globalDeploymentID(),
-			HMACPassphrase:          cfg.ClientID,
-			Scopes:                  strings.Join(cfg.DiscoveryDoc.ScopesSupported, ","),
-			Userinfo:                cfg.ClaimUserinfo,
-			RedirectCallbackDynamic: cfg.RedirectURIDynamic,
-			RedirectCallback:        callback,
-			EndSessionEndpoint:      cfg.DiscoveryDoc.EndSessionEndpoint,
-			RoleArn:                 cfg.GetRoleArn(),
-		}
-	}
-	return m
-}
 
 func initConsoleServer() (*consoleapi.Server, error) {
 	// unset all console_ environment variables.
@@ -268,7 +224,6 @@ func initConsoleServer() (*consoleapi.Server, error) {
 	// Pass in console application config. This needs to happen before the
 	// ConfigureAPI() call.
 	consoleapi.GlobalMinIOConfig = consoleapi.MinIOConfig{
-		OpenIDProviders: buildOpenIDConsoleConfig(),
 	}
 
 	server := consoleapi.NewServer(api)
@@ -294,40 +249,8 @@ func initConsoleServer() (*consoleapi.Server, error) {
 	return server, nil
 }
 
-// Check for updates and print a notification message
+// checkUpdate is a no-op: self-update functionality has been removed.
 func checkUpdate(mode string) {
-	updateURL := minioReleaseInfoURL
-	if runtime.GOOS == globalWindowsOSName {
-		updateURL = minioReleaseWindowsInfoURL
-	}
-
-	u, err := url.Parse(updateURL)
-	if err != nil {
-		return
-	}
-
-	if currentReleaseTime.IsZero() {
-		return
-	}
-
-	_, lrTime, err := getLatestReleaseTime(u, 2*time.Second, mode)
-	if err != nil {
-		return
-	}
-
-	var older time.Duration
-	var downloadURL string
-	if lrTime.After(currentReleaseTime) {
-		older = lrTime.Sub(currentReleaseTime)
-		downloadURL = getDownloadURL(releaseTimeToReleaseTag(lrTime))
-	}
-
-	updateMsg := prepareUpdateMessage(downloadURL, older)
-	if updateMsg == "" {
-		return
-	}
-
-	logger.Info(prepareUpdateMessage("Run `mc admin update ALIAS`", lrTime.Sub(currentReleaseTime)))
 }
 
 func newConfigDir(dir string, dirSet bool, getDefaultDir func() string) (*ConfigDir, error) {
@@ -426,8 +349,6 @@ func buildServerCtxt(ctx *cli.Context, ctxt *serverCtxt) (err error) {
 		ctxt.MemLimit = memAvailable
 	}
 
-	ctxt.FTP = ctx.StringSlice("ftp")
-	ctxt.SFTP = ctx.StringSlice("sftp")
 	ctxt.Interface = ctx.String("interface")
 	ctxt.UserTimeout = ctx.Duration("conn-user-timeout")
 	ctxt.SendBufSize = ctx.Int("send-buf-size")
@@ -882,7 +803,7 @@ func autoGenerateRootCredentials() auth.Credentials {
 	}
 
 	aKey, err := GlobalKMS.MAC(GlobalContext, &kms.MACRequest{Message: []byte("root access key")})
-	if IsErrIgnored(err, kes.ErrNotAllowed, kms.ErrNotSupported, errors.ErrUnsupported, kms.ErrPermission) {
+	if IsErrIgnored(err, kms.ErrNotSupported, errors.ErrUnsupported, kms.ErrPermission) {
 		// If we don't have permission to compute the HMAC, don't change the cred.
 		return globalActiveCred
 	}

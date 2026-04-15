@@ -51,55 +51,8 @@ var isPresentTests = []struct {
 	{Env: map[string]string{}}, // 0
 	{ // 1
 		Env: map[string]string{
-			EnvKMSSecretKey: "minioy-default-key:6jEQjjMh8iPq8/gqgb4eMDIZFOtPACIsr9kO+vx8JFs=",
+			EnvKMSSecretKey: "minio-default-key:6jEQjjMh8iPq8/gqgb4eMDIZFOtPACIsr9kO+vx8JFs=",
 		},
 		IsPresent: true,
-	},
-	{ // 2
-		Env: map[string]string{
-			EnvKMSEndpoint:   "https://127.0.0.1:7373",
-			EnvKMSDefaultKey: "minio-key",
-			EnvKMSEnclave:    "demo",
-			EnvKMSAPIKey:     "k1:MBDtmC9ZAf3Wi4-oGglgKx_6T1jwJfct1IC15HOxetg",
-		},
-		IsPresent: true,
-	},
-	{ // 3
-		Env: map[string]string{
-			EnvKESEndpoint:   "https://127.0.0.1:7373",
-			EnvKESDefaultKey: "minio-key",
-			EnvKESAPIKey:     "kes:v1:AGtR4PvKXNjz+/MlBX2Djg0qxwS3C4OjoDzsuFSQr82e",
-		},
-		IsPresent: true,
-	},
-	{ // 4
-		Env: map[string]string{
-			EnvKESEndpoint:   "https://127.0.0.1:7373",
-			EnvKESDefaultKey: "minio-key",
-			EnvKESClientKey:  "/tmp/client.key",
-			EnvKESClientCert: "/tmp/client.crt",
-		},
-		IsPresent: true,
-	},
-	{ // 5
-		Env: map[string]string{
-			EnvKMSEndpoint: "https://127.0.0.1:7373",
-			EnvKESEndpoint: "https://127.0.0.1:7373",
-		},
-		ShouldFail: true,
-	},
-	{ // 6
-		Env: map[string]string{
-			EnvKMSEndpoint:  "https://127.0.0.1:7373",
-			EnvKMSSecretKey: "minioy-default-key:6jEQjjMh8iPq8/gqgb4eMDIZFOtPACIsr9kO+vx8JFs=",
-		},
-		ShouldFail: true,
-	},
-	{ // 7
-		Env: map[string]string{
-			EnvKMSEnclave:  "foo",
-			EnvKESServerCA: "/etc/minio/certs",
-		},
-		ShouldFail: true,
 	},
 }

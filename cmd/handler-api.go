@@ -174,10 +174,7 @@ func (t *apiConfig) init(cfg api.Config, setDriveCounts []int, legacy bool) {
 	t.replicationMaxWorkers = cfg.ReplicationMaxWorkers
 	t.replicationMaxLWorkers = cfg.ReplicationMaxLWorkers
 
-	// N B api.transition_workers will be deprecated
-	if globalTransitionState != nil {
-		globalTransitionState.UpdateWorkers(cfg.TransitionWorkers)
-	}
+	// Tiering has been removed; transition workers config is ignored.
 	t.transitionWorkers = cfg.TransitionWorkers
 
 	t.staleUploadsExpiry = cfg.StaleUploadsExpiry
@@ -370,35 +367,6 @@ func maxClients(f http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-func (t *apiConfig) getReplicationOpts() replicationPoolOpts {
-	t.mu.RLock()
-	defer t.mu.RUnlock()
-
-	if t.replicationPriority == "" {
-		return replicationPoolOpts{
-			Priority:    "auto",
-			MaxWorkers:  WorkerMaxLimit,
-			MaxLWorkers: LargeWorkerCount,
-		}
-	}
-
-	return replicationPoolOpts{
-		Priority:    t.replicationPriority,
-		MaxWorkers:  t.replicationMaxWorkers,
-		MaxLWorkers: t.replicationMaxLWorkers,
-	}
-}
-
-func (t *apiConfig) getTransitionWorkers() int {
-	t.mu.RLock()
-	defer t.mu.RUnlock()
-
-	if t.transitionWorkers <= 0 {
-		return runtime.GOMAXPROCS(0) / 2
-	}
-
-	return t.transitionWorkers
-}
 
 func (t *apiConfig) isSyncEventsEnabled() bool {
 	t.mu.RLock()

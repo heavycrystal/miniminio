@@ -42,13 +42,6 @@ func (c *ilmConfig) getExpirationWorkers() int {
 	return c.cfg.ExpirationWorkers
 }
 
-func (c *ilmConfig) getTransitionWorkers() int {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-
-	return c.cfg.TransitionWorkers
-}
-
 func (c *ilmConfig) update(cfg ilm.Config) {
 	c.mu.Lock()
 	defer c.mu.Unlock()

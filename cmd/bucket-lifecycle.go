@@ -23,9 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"net/http"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -39,9 +37,6 @@ import (
 	"github.com/minio/minio/internal/bucket/lifecycle"
 	"github.com/minio/minio/internal/event"
 	xhttp "github.com/minio/minio/internal/http"
-	"github.com/minio/minio/internal/logger"
-	"github.com/minio/minio/internal/s3select"
-	xnet "github.com/minio/pkg/v3/net"
 	"github.com/zeebo/xxh3"
 )
 
@@ -192,23 +187,6 @@ func (es *expiryState) PendingTasks() int {
 	return tasks
 }
 
-// enqueueTierJournalEntry enqueues a tier journal entry referring to a remote
-// object corresponding to a 'replaced' object versions. This applies only to
-// non-versioned or version suspended buckets.
-func (es *expiryState) enqueueTierJournalEntry(je jentry) {
-	wrkr := es.getWorkerCh(je.OpHash())
-	if wrkr == nil {
-		es.stats.missedTierJournalTasks.Add(1)
-		return
-	}
-	select {
-	case <-GlobalContext.Done():
-	case wrkr <- je:
-	default:
-		es.stats.missedTierJournalTasks.Add(1)
-	}
-}
-
 // enqueueFreeVersion enqueues a free version to be deleted
 func (es *expiryState) enqueueFreeVersion(oi ObjectInfo) {
 	task := freeVersionTask{ObjectInfo: oi}
@@ -324,12 +302,9 @@ func (es *expiryState) ResizeWorkers(n int) {
 	es.workers.Store(&workers)
 }
 
-// Worker handles 4 types of expiration tasks.
-// 1. Expiry of objects, includes regular and transitioned objects
+// Worker handles expiration tasks.
+// 1. Expiry of objects (transition to remote tiers has been removed)
 // 2. Expiry of noncurrent versions due to NewerNoncurrentVersions
-// 3. Expiry of free-versions, for remote objects of transitioned object which have been expired since.
-// 4. Expiry of remote objects corresponding to objects in a
-// non-versioned/version suspended buckets
 func (es *expiryState) Worker(input <-chan expiryOp) {
 	for {
 		select {
@@ -345,49 +320,13 @@ func (es *expiryState) Worker(input <-chan expiryOp) {
 			}
 			switch v := v.(type) {
 			case expiryTask:
-				if v.objInfo.TransitionedObject.Status != "" {
-					applyExpiryOnTransitionedObject(es.ctx, es.objAPI, v.objInfo, v.event, v.src)
-				} else {
-					applyExpiryOnNonTransitionedObjects(es.ctx, es.objAPI, v.objInfo, v.event, v.src)
-				}
+				applyExpiryOnNonTransitionedObjects(es.ctx, es.objAPI, v.objInfo, v.event, v.src)
 			case noncurrentVersionsTask:
 				deleteObjectVersions(es.ctx, es.objAPI, v.bucket, v.versions, v.events)
 			case jentry:
-				transitionLogIf(es.ctx, deleteObjectFromRemoteTier(es.ctx, v.ObjName, v.VersionID, v.TierName))
+				// Tiering has been removed; ignore tier journal entries.
 			case freeVersionTask:
-				oi := v.ObjectInfo
-				traceFn := globalLifecycleSys.trace(oi)
-				if !oi.TransitionedObject.FreeVersion {
-					// nothing to be done
-					continue
-				}
-
-				ignoreNotFoundErr := func(err error) error {
-					switch {
-					case isErrVersionNotFound(err), isErrObjectNotFound(err):
-						return nil
-					}
-					return err
-				}
-				// Remove the remote object
-				err := deleteObjectFromRemoteTier(es.ctx, oi.TransitionedObject.Name, oi.TransitionedObject.VersionID, oi.TransitionedObject.Tier)
-				if ignoreNotFoundErr(err) != nil {
-					transitionLogIf(es.ctx, err)
-					traceFn(ILMFreeVersionDelete, nil, err)
-					continue
-				}
-
-				// Remove this free version
-				_, err = es.objAPI.DeleteObject(es.ctx, oi.Bucket, oi.Name, ObjectOptions{
-					VersionID:        oi.VersionID,
-					InclFreeVersions: true,
-				})
-				if err == nil {
-					auditLogLifecycle(es.ctx, oi, ILMFreeVersionDelete, nil, traceFn)
-				}
-				if ignoreNotFoundErr(err) != nil {
-					transitionLogIf(es.ctx, err)
-				}
+				// Tiering has been removed; free version cleanup is a no-op.
 			default:
 				bugLogIf(es.ctx, fmt.Errorf("Invalid work type - %v", v))
 			}
@@ -405,208 +344,47 @@ type noncurrentVersionsTask struct {
 	events   []lifecycle.Event
 }
 
-type transitionTask struct {
-	objInfo ObjectInfo
-	src     lcEventSrc
-	event   lifecycle.Event
-}
-
+// transitionState is a stub; tiering has been removed. It provides no-op
+// methods so that references from metrics, config, and peer code still compile.
 type transitionState struct {
-	transitionCh chan transitionTask
-
-	ctx        context.Context
-	objAPI     ObjectLayer
-	mu         sync.Mutex
-	numWorkers int
-	killCh     chan struct{}
-
-	activeTasks          atomic.Int64
-	missedImmediateTasks atomic.Int64
-
-	lastDayMu    sync.RWMutex
-	lastDayStats map[string]*lastDayTierStats
-}
-
-func (t *transitionState) queueTransitionTask(oi ObjectInfo, event lifecycle.Event, src lcEventSrc) {
-	task := transitionTask{objInfo: oi, event: event, src: src}
-	select {
-	case <-t.ctx.Done():
-	case t.transitionCh <- task:
-	default:
-		switch src {
-		case lcEventSrc_s3PutObject, lcEventSrc_s3CopyObject, lcEventSrc_s3CompleteMultipartUpload:
-			// Update missed immediate tasks only for incoming requests.
-			t.missedImmediateTasks.Add(1)
-		}
-	}
+	ctx context.Context
 }
 
 var globalTransitionState *transitionState
 
-// newTransitionState returns a transitionState object ready to be initialized
-// via its Init method.
 func newTransitionState(ctx context.Context) *transitionState {
-	return &transitionState{
-		transitionCh: make(chan transitionTask, 100000),
-		ctx:          ctx,
-		killCh:       make(chan struct{}),
-		lastDayStats: make(map[string]*lastDayTierStats),
-	}
+	return &transitionState{ctx: ctx}
 }
 
-// Init initializes t with given objAPI and instantiates the configured number
-// of transition workers.
-func (t *transitionState) Init(objAPI ObjectLayer) {
-	n := globalAPIConfig.getTransitionWorkers()
-	// Prefer ilm.transition_workers over now deprecated api.transition_workers
-	if tw := globalILMConfig.getTransitionWorkers(); tw > 0 {
-		n = tw
-	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
-
-	t.objAPI = objAPI
-	t.updateWorkers(n)
-}
-
-// PendingTasks returns the number of ILM transition tasks waiting for a worker
-// goroutine.
-func (t *transitionState) PendingTasks() int {
-	return len(t.transitionCh)
-}
-
-// ActiveTasks returns the number of active (ongoing) ILM transition tasks.
-func (t *transitionState) ActiveTasks() int64 {
-	return t.activeTasks.Load()
-}
-
-// MissedImmediateTasks returns the number of tasks - deferred to scanner due
-// to tasks channel being backlogged.
-func (t *transitionState) MissedImmediateTasks() int64 {
-	return t.missedImmediateTasks.Load()
-}
-
-// worker waits for transition tasks
-func (t *transitionState) worker(objectAPI ObjectLayer) {
-	for {
-		select {
-		case <-t.killCh:
-			return
-		case <-t.ctx.Done():
-			return
-		case task, ok := <-t.transitionCh:
-			if !ok {
-				return
-			}
-			t.activeTasks.Add(1)
-			if err := transitionObject(t.ctx, objectAPI, task.objInfo, newLifecycleAuditEvent(task.src, task.event)); err != nil {
-				if !isErrVersionNotFound(err) && !isErrObjectNotFound(err) && !xnet.IsNetworkOrHostDown(err, false) {
-					if !strings.Contains(err.Error(), "use of closed network connection") {
-						transitionLogIf(t.ctx, fmt.Errorf("Transition to %s failed for %s/%s version:%s with %w",
-							task.event.StorageClass, task.objInfo.Bucket, task.objInfo.Name, task.objInfo.VersionID, err))
-					}
-				}
-			} else {
-				ts := tierStats{
-					TotalSize:   uint64(task.objInfo.Size),
-					NumVersions: 1,
-				}
-				if task.objInfo.IsLatest {
-					ts.NumObjects = 1
-				}
-				t.addLastDayStats(task.event.StorageClass, ts)
-			}
-			t.activeTasks.Add(-1)
-		}
-	}
-}
-
-func (t *transitionState) addLastDayStats(tier string, ts tierStats) {
-	t.lastDayMu.Lock()
-	defer t.lastDayMu.Unlock()
-
-	if _, ok := t.lastDayStats[tier]; !ok {
-		t.lastDayStats[tier] = &lastDayTierStats{}
-	}
-	t.lastDayStats[tier].addStats(ts)
-}
-
-func (t *transitionState) getDailyAllTierStats() DailyAllTierStats {
-	t.lastDayMu.RLock()
-	defer t.lastDayMu.RUnlock()
-
-	res := make(DailyAllTierStats, len(t.lastDayStats))
-	for tier, st := range t.lastDayStats {
-		res[tier] = st.clone()
-	}
-	return res
-}
-
-// UpdateWorkers at the end of this function leaves n goroutines waiting for
-// transition tasks
-func (t *transitionState) UpdateWorkers(n int) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if t.objAPI == nil { // Init hasn't been called yet.
-		return
-	}
-	t.updateWorkers(n)
-}
-
-func (t *transitionState) updateWorkers(n int) {
-	if n == 0 {
-		n = 100
-	}
-
-	for t.numWorkers < n {
-		go t.worker(t.objAPI)
-		t.numWorkers++
-	}
-
-	for t.numWorkers > n {
-		go func() { t.killCh <- struct{}{} }()
-		t.numWorkers--
-	}
-}
+func (t *transitionState) Init(_ ObjectLayer)                                                    {}
+func (t *transitionState) PendingTasks() int                                                     { return 0 }
+func (t *transitionState) ActiveTasks() int64                                                    { return 0 }
+func (t *transitionState) MissedImmediateTasks() int64                                           { return 0 }
+func (t *transitionState) UpdateWorkers(_ int)                                               {}
+func (t *transitionState) queueTransitionTask(_ ObjectInfo, _ lifecycle.Event, _ lcEventSrc) {}
 
 var errInvalidStorageClass = errors.New("invalid storage class")
 
+// validateTransitionTier always returns errInvalidStorageClass since tiering
+// has been removed.
 func validateTransitionTier(lc *lifecycle.Lifecycle) error {
 	for _, rule := range lc.Rules {
 		if rule.Transition.StorageClass != "" {
-			if valid := globalTierConfigMgr.IsTierValid(rule.Transition.StorageClass); !valid {
-				return errInvalidStorageClass
-			}
+			return errInvalidStorageClass
 		}
 		if rule.NoncurrentVersionTransition.StorageClass != "" {
-			if valid := globalTierConfigMgr.IsTierValid(rule.NoncurrentVersionTransition.StorageClass); !valid {
-				return errInvalidStorageClass
-			}
+			return errInvalidStorageClass
 		}
 	}
 	return nil
 }
 
-// enqueueTransitionImmediate enqueues obj for transition if eligible.
-// This is to be called after a successful upload of an object (version).
-func enqueueTransitionImmediate(obj ObjectInfo, src lcEventSrc) {
-	if lc, err := globalLifecycleSys.Get(obj.Bucket); err == nil {
-		switch event := lc.Eval(obj.ToLifecycleOpts()); event.Action {
-		case lifecycle.TransitionAction, lifecycle.TransitionVersionAction:
-			if obj.DeleteMarker || obj.IsDir {
-				// nothing to transition
-				return
-			}
-			globalTransitionState.queueTransitionTask(obj, event, src)
-		}
-	}
-}
+// enqueueTransitionImmediate is a no-op; tiering has been removed.
+func enqueueTransitionImmediate(_ ObjectInfo, _ lcEventSrc) {}
 
-// expireTransitionedObject handles expiry of transitioned/restored objects
-// (versions) in one of the following situations:
-//
-// 1. when a restored (via PostRestoreObject API) object expires.
-// 2. when a transitioned object expires (based on an ILM rule).
+// expireTransitionedObject handles expiry of transitioned/restored objects.
+// Since tiering has been removed, remote tier cleanup is skipped, but local
+// object deletion still happens.
 func expireTransitionedObject(ctx context.Context, objectAPI ObjectLayer, oi *ObjectInfo, lcEvent lifecycle.Event, src lcEventSrc) error {
 	traceFn := globalLifecycleSys.trace(*oi)
 	opts := ObjectOptions{
@@ -618,35 +396,19 @@ func expireTransitionedObject(ctx context.Context, objectAPI ObjectLayer, oi *Ob
 	}
 	tags := newLifecycleAuditEvent(src, lcEvent).Tags()
 	if lcEvent.Action.DeleteRestored() {
-		// delete locally restored copy of object or object version
-		// from the source, while leaving metadata behind. The data on
-		// transitioned tier lies untouched and still accessible
 		opts.Transition.ExpireRestored = true
 		_, err := objectAPI.DeleteObject(ctx, oi.Bucket, oi.Name, opts)
 		if err == nil {
-			// TODO consider including expiry of restored object to events we
-			// notify.
 			auditLogLifecycle(ctx, *oi, ILMExpiry, tags, traceFn)
 		}
 		return err
 	}
 
-	// Delete remote object from warm-tier
-	err := deleteObjectFromRemoteTier(ctx, oi.TransitionedObject.Name, oi.TransitionedObject.VersionID, oi.TransitionedObject.Tier)
-	if err == nil {
-		// Skip adding free version since we successfully deleted the
-		// remote object
-		opts.SkipFreeVersion = true
-	} else {
-		transitionLogIf(ctx, err)
-	}
-
-	// Now, delete object from hot-tier namespace
+	// Delete object from local namespace (remote tier cleanup skipped - tiering removed)
 	if _, err := objectAPI.DeleteObject(ctx, oi.Bucket, oi.Name, opts); err != nil {
 		return err
 	}
 
-	// Send audit for the lifecycle delete operation
 	defer auditLogLifecycle(ctx, *oi, ILMExpiry, tags, traceFn)
 
 	eventName := event.ObjectRemovedDelete
@@ -658,7 +420,6 @@ func expireTransitionedObject(ctx context.Context, objectAPI ObjectLayer, oi *Ob
 		VersionID:    oi.VersionID,
 		DeleteMarker: oi.DeleteMarker,
 	}
-	// Notify object deleted event.
 	sendEvent(eventArgs{
 		EventName:  eventName,
 		BucketName: oi.Bucket,
@@ -668,115 +429,6 @@ func expireTransitionedObject(ctx context.Context, objectAPI ObjectLayer, oi *Ob
 	})
 
 	return nil
-}
-
-// generate an object name for transitioned object
-func genTransitionObjName(bucket string) (string, error) {
-	u, err := uuid.NewRandom()
-	if err != nil {
-		return "", err
-	}
-	us := u.String()
-	hash := xxh3.HashString(pathJoin(globalDeploymentID(), bucket))
-	obj := fmt.Sprintf("%s/%s/%s/%s", strconv.FormatUint(hash, 16), us[0:2], us[2:4], us)
-	return obj, nil
-}
-
-// transition object to target specified by the transition ARN. When an object is transitioned to another
-// storage specified by the transition ARN, the metadata is left behind on source cluster and original content
-// is moved to the transition tier. Note that in the case of encrypted objects, entire encrypted stream is moved
-// to the transition tier without decrypting or re-encrypting.
-func transitionObject(ctx context.Context, objectAPI ObjectLayer, oi ObjectInfo, lae lcAuditEvent) (err error) {
-	timeILM := globalScannerMetrics.timeILM(lae.Action)
-	defer func() {
-		if err != nil {
-			return
-		}
-		timeILM(1)
-	}()
-
-	opts := ObjectOptions{
-		Transition: TransitionOptions{
-			Status: lifecycle.TransitionPending,
-			Tier:   lae.StorageClass,
-			ETag:   oi.ETag,
-		},
-		LifecycleAuditEvent: lae,
-		VersionID:           oi.VersionID,
-		Versioned:           globalBucketVersioningSys.PrefixEnabled(oi.Bucket, oi.Name),
-		VersionSuspended:    globalBucketVersioningSys.PrefixSuspended(oi.Bucket, oi.Name),
-		MTime:               oi.ModTime,
-	}
-	return objectAPI.TransitionObject(ctx, oi.Bucket, oi.Name, opts)
-}
-
-type auditTierOp struct {
-	Tier             string `json:"tier"`
-	TimeToResponseNS int64  `json:"timeToResponseNS"`
-	OutputBytes      int64  `json:"tx,omitempty"`
-	Error            string `json:"error,omitempty"`
-}
-
-func (op auditTierOp) String() string {
-	// flattening the auditTierOp{} for audit
-	return fmt.Sprintf("tier:%s,respNS:%d,tx:%d,err:%s", op.Tier, op.TimeToResponseNS, op.OutputBytes, op.Error)
-}
-
-func auditTierActions(ctx context.Context, tier string, bytes int64) func(err error) {
-	startTime := time.Now()
-	return func(err error) {
-		// Record only when audit targets configured.
-		if len(logger.AuditTargets()) == 0 {
-			return
-		}
-
-		op := auditTierOp{
-			Tier:        tier,
-			OutputBytes: bytes,
-		}
-
-		if err == nil {
-			since := time.Since(startTime)
-			op.TimeToResponseNS = since.Nanoseconds()
-			globalTierMetrics.Observe(tier, since)
-			globalTierMetrics.logSuccess(tier)
-		} else {
-			op.Error = err.Error()
-			globalTierMetrics.logFailure(tier)
-		}
-
-		logger.GetReqInfo(ctx).AppendTags("tierStats", op.String())
-	}
-}
-
-// getTransitionedObjectReader returns a reader from the transitioned tier.
-func getTransitionedObjectReader(ctx context.Context, bucket, object string, rs *HTTPRangeSpec, h http.Header, oi ObjectInfo, opts ObjectOptions) (gr *GetObjectReader, err error) {
-	tgtClient, err := globalTierConfigMgr.getDriver(ctx, oi.TransitionedObject.Tier)
-	if err != nil {
-		return nil, fmt.Errorf("transition storage class not configured: %w", err)
-	}
-
-	fn, off, length, err := NewGetObjectReader(rs, oi, opts, h)
-	if err != nil {
-		return nil, ErrorRespToObjectError(err, bucket, object)
-	}
-	gopts := WarmBackendGetOpts{}
-
-	// get correct offsets for object
-	if off >= 0 && length >= 0 {
-		gopts.startOffset = off
-		gopts.length = length
-	}
-
-	timeTierAction := auditTierActions(ctx, oi.TransitionedObject.Tier, length)
-	reader, err := tgtClient.Get(ctx, oi.TransitionedObject.Name, remoteVersionID(oi.TransitionedObject.VersionID), gopts)
-	if err != nil {
-		return nil, err
-	}
-	closer := func() {
-		timeTierAction(reader.Close())
-	}
-	return fn(reader, h, closer)
 }
 
 // RestoreRequestType represents type of restore.
@@ -820,25 +472,18 @@ func (o *OutputLocation) IsEmpty() bool {
 	return o.S3.BucketName == ""
 }
 
-// SelectParameters specifies sql select parameters
-type SelectParameters struct {
-	s3select.S3Select
-}
+// SelectParameters specifies sql select parameters (stub - S3 Select has been removed)
+type SelectParameters struct{}
 
 // IsEmpty returns true if no select parameters set
 func (sp *SelectParameters) IsEmpty() bool {
 	return sp == nil
 }
 
-var selectParamsXMLName = "SelectParameters"
-
-// UnmarshalXML - decodes XML data.
+// UnmarshalXML - decodes XML data. S3 Select has been removed, so this is a no-op
+// that skips over any SelectParameters XML content.
 func (sp *SelectParameters) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
-	// Essentially the same as S3Select barring the xml name.
-	if start.Name.Local == selectParamsXMLName {
-		start.Name = xml.Name{Space: "", Local: "SelectRequest"}
-	}
-	return sp.S3Select.UnmarshalXML(d, start)
+	return d.Skip()
 }
 
 // RestoreObjectRequest - xml to restore a transitioned object
@@ -929,52 +574,6 @@ func postRestoreOpts(ctx context.Context, r *http.Request, bucket, object string
 		VersionSuspended: versionSuspended,
 		VersionID:        vid,
 	}, nil
-}
-
-// set ObjectOptions for PUT call to restore temporary copy of transitioned data
-func putRestoreOpts(bucket, object string, rreq *RestoreObjectRequest, objInfo ObjectInfo) (putOpts ObjectOptions) {
-	meta := make(map[string]string)
-	sc := rreq.OutputLocation.S3.StorageClass
-	if sc == "" {
-		sc = objInfo.StorageClass
-	}
-	meta[strings.ToLower(xhttp.AmzStorageClass)] = sc
-
-	if rreq.Type == SelectRestoreRequest {
-		for _, v := range rreq.OutputLocation.S3.UserMetadata {
-			if !stringsHasPrefixFold(v.Name, "x-amz-meta") {
-				meta["x-amz-meta-"+v.Name] = v.Value
-				continue
-			}
-			meta[v.Name] = v.Value
-		}
-		if tags := rreq.OutputLocation.S3.Tagging.String(); tags != "" {
-			meta[xhttp.AmzObjectTagging] = tags
-		}
-		if rreq.OutputLocation.S3.Encryption.EncryptionType != "" {
-			meta[xhttp.AmzServerSideEncryption] = xhttp.AmzEncryptionAES
-		}
-		return ObjectOptions{
-			Versioned:        globalBucketVersioningSys.PrefixEnabled(bucket, object),
-			VersionSuspended: globalBucketVersioningSys.PrefixSuspended(bucket, object),
-			UserDefined:      meta,
-		}
-	}
-	maps.Copy(meta, objInfo.UserDefined)
-	if len(objInfo.UserTags) != 0 {
-		meta[xhttp.AmzObjectTagging] = objInfo.UserTags
-	}
-	// Set restore object status
-	restoreExpiry := lifecycle.ExpectedExpiryTime(time.Now().UTC(), rreq.Days)
-	meta[xhttp.AmzRestore] = completedRestoreObj(restoreExpiry).String()
-	return ObjectOptions{
-		Versioned:        globalBucketVersioningSys.PrefixEnabled(bucket, object),
-		VersionSuspended: globalBucketVersioningSys.PrefixSuspended(bucket, object),
-		UserDefined:      meta,
-		VersionID:        objInfo.VersionID,
-		MTime:            objInfo.ModTime,
-		Expires:          objInfo.Expires,
-	}
 }
 
 var errRestoreHDRMalformed = fmt.Errorf("x-amz-restore header malformed")

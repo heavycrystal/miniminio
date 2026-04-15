@@ -30,12 +30,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/beevik/ntp"
 	"github.com/minio/minio/internal/amztime"
 	xhttp "github.com/minio/minio/internal/http"
 
 	"github.com/minio/minio/internal/logger"
-	"github.com/minio/pkg/v3/env"
 )
 
 const (
@@ -134,21 +132,9 @@ var (
 	ErrMalformedXML = errors.New("the XML you provided was not well-formed or did not validate against our published schema")
 )
 
-const (
-	ntpServerEnv = "MINIO_NTP_SERVER"
-)
-
-var ntpServer = env.Get(ntpServerEnv, "")
-
-// UTCNowNTP - is similar in functionality to UTCNow()
-// but only used when we do not wish to rely on system
-// time.
+// UTCNowNTP returns the current UTC time.
 func UTCNowNTP() (time.Time, error) {
-	// ntp server is disabled
-	if ntpServer == "" {
-		return time.Now().UTC(), nil
-	}
-	return ntp.Time(ntpServer)
+	return time.Now().UTC(), nil
 }
 
 // Retention - bucket level retention configuration.

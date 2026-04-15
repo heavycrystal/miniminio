@@ -24,7 +24,6 @@ import (
 	"sync"
 
 	"github.com/minio/minio/internal/logger/target/http"
-	"github.com/minio/minio/internal/logger/target/kafka"
 	types "github.com/minio/minio/internal/logger/target/loggertypes"
 )
 
@@ -141,23 +140,6 @@ func AddSystemTarget(ctx context.Context, t Target) error {
 	return nil
 }
 
-func initKafkaTargets(ctx context.Context, cfgMap map[string]kafka.Config) ([]Target, []error) {
-	tgts := []Target{}
-	errs := []error{}
-	for _, l := range cfgMap {
-		if l.Enabled {
-			t := kafka.New(l)
-			tgts = append(tgts, t)
-
-			e := t.Init(ctx)
-			if e != nil {
-				errs = append(errs, e)
-			}
-		}
-	}
-	return tgts, errs
-}
-
 // Split targets into two groups:
 //
 //	group1 contains all targets of type t
@@ -234,18 +216,5 @@ func updateHTTPTargets(ctx context.Context, cfgs map[string]http.Config, targets
 
 	cancelTargets(oldTargets)
 
-	return errs
-}
-
-// UpdateAuditKafkaTargets swaps audit kafka targets with newly loaded ones from the cfg
-func UpdateAuditKafkaTargets(ctx context.Context, cfg Config) []error {
-	newKafkaTgts, errs := initKafkaTargets(ctx, cfg.AuditKafka)
-
-	// Retain webhook targets
-	oldKafkaTgts, otherTgts := splitTargets(auditTargets.get(), types.TargetKafka)
-	newKafkaTgts = append(newKafkaTgts, otherTgts...)
-	auditTargets.set(newKafkaTgts)
-
-	cancelTargets(oldKafkaTgts) // cancel running targets
 	return errs
 }
