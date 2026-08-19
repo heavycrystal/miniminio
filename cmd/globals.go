@@ -26,7 +26,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	consoleapi "github.com/minio/minio/internal/console/api"
 	"github.com/minio/dnscache"
 	"github.com/minio/madmin-go/v3"
 	"github.com/minio/minio-go/v7"
@@ -35,6 +34,7 @@ import (
 	"github.com/minio/minio/internal/bucket/bandwidth"
 	"github.com/minio/minio/internal/config"
 	"github.com/minio/minio/internal/config/browser"
+	consoleapi "github.com/minio/minio/internal/console/api"
 	"github.com/minio/minio/internal/grid"
 	"github.com/minio/minio/internal/handlers"
 	"github.com/minio/minio/internal/kms"
@@ -47,10 +47,10 @@ import (
 	"github.com/minio/minio/internal/config/storageclass"
 	xhttp "github.com/minio/minio/internal/http"
 
+	"github.com/minio/minio/internal/certs"
+	"github.com/minio/minio/internal/env"
 	"github.com/minio/minio/internal/event"
 	"github.com/minio/minio/internal/pubsub"
-	"github.com/minio/pkg/v3/certs"
-	"github.com/minio/pkg/v3/env"
 	xnet "github.com/minio/pkg/v3/net"
 )
 
@@ -435,6 +435,5 @@ var (
 func newGlobalAuthZPluginFn() any {
 	return nil
 }
-
 
 var errSelfTestFailure = errors.New("self test failed. unsafe to start server")

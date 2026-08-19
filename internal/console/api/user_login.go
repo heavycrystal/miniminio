@@ -23,13 +23,13 @@ import (
 
 	"github.com/go-openapi/runtime"
 	"github.com/go-openapi/runtime/middleware"
+	"github.com/minio/madmin-go/v3"
+	"github.com/minio/minio-go/v7/pkg/credentials"
 	"github.com/minio/minio/internal/console/api/operations"
 	authApi "github.com/minio/minio/internal/console/api/operations/auth"
 	"github.com/minio/minio/internal/console/models"
 	"github.com/minio/minio/internal/console/pkg/auth"
-	"github.com/minio/madmin-go/v3"
-	"github.com/minio/minio-go/v7/pkg/credentials"
-	"github.com/minio/pkg/v3/env"
+	"github.com/minio/minio/internal/env"
 	xnet "github.com/minio/pkg/v3/net"
 )
 

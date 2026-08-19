@@ -24,7 +24,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/minio/pkg/v3/certs"
+	"github.com/minio/minio/internal/certs"
 )
 
 func TestNewServer(t *testing.T) {

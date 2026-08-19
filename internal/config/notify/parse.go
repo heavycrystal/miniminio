@@ -25,10 +25,10 @@ import (
 	"strconv"
 
 	"github.com/minio/minio/internal/config"
+	"github.com/minio/minio/internal/env"
 	"github.com/minio/minio/internal/event"
 	"github.com/minio/minio/internal/event/target"
 	"github.com/minio/minio/internal/logger"
-	"github.com/minio/pkg/v3/env"
 	xnet "github.com/minio/pkg/v3/net"
 )
 

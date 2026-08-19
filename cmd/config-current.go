@@ -40,23 +40,23 @@ import (
 	"github.com/minio/minio/internal/config/scanner"
 	"github.com/minio/minio/internal/config/storageclass"
 	"github.com/minio/minio/internal/crypto"
+	"github.com/minio/minio/internal/env"
 	"github.com/minio/minio/internal/logger"
-	"github.com/minio/pkg/v3/env"
 )
 
 func initHelp() {
 	kvs := map[string]config.KVS{
-		config.CompressionSubSys: compress.DefaultKVS,
-		config.IdentityTLSSubSys: xtls.DefaultKVS,
-		config.SiteSubSys:        config.DefaultSiteKVS,
-		config.RegionSubSys:         config.DefaultRegionKVS,
-		config.APISubSys:            api.DefaultKVS,
-		config.LoggerWebhookSubSys:  logger.DefaultLoggerWebhookKVS,
-		config.AuditWebhookSubSys:   logger.DefaultAuditWebhookKVS,
-		config.ScannerSubSys:        scanner.DefaultKVS,
-		config.DriveSubSys:          drive.DefaultKVS,
-		config.ILMSubSys:            ilm.DefaultKVS,
-		config.BrowserSubSys:        browser.DefaultKVS,
+		config.CompressionSubSys:   compress.DefaultKVS,
+		config.IdentityTLSSubSys:   xtls.DefaultKVS,
+		config.SiteSubSys:          config.DefaultSiteKVS,
+		config.RegionSubSys:        config.DefaultRegionKVS,
+		config.APISubSys:           api.DefaultKVS,
+		config.LoggerWebhookSubSys: logger.DefaultLoggerWebhookKVS,
+		config.AuditWebhookSubSys:  logger.DefaultAuditWebhookKVS,
+		config.ScannerSubSys:       scanner.DefaultKVS,
+		config.DriveSubSys:         drive.DefaultKVS,
+		config.ILMSubSys:           ilm.DefaultKVS,
+		config.BrowserSubSys:       browser.DefaultKVS,
 	}
 	maps.Copy(kvs, notify.DefaultNotificationKVS)
 	if globalIsErasure {
@@ -129,21 +129,21 @@ func initHelp() {
 	}
 
 	helpMap := map[string]config.HelpKVS{
-		"":                          helpSubSys, // Help for all sub-systems.
-		config.SiteSubSys:           config.SiteHelp,
-		config.RegionSubSys:         config.RegionHelp,
-		config.APISubSys:            api.Help,
-		config.StorageClassSubSys:   storageclass.Help,
-		config.CompressionSubSys:    compress.Help,
-		config.HealSubSys:           heal.Help,
-		config.ScannerSubSys:        scanner.Help,
-		config.IdentityTLSSubSys: xtls.Help,
-		config.LoggerWebhookSubSys:  logger.Help,
-		config.AuditWebhookSubSys:   logger.HelpWebhook,
-		config.NotifyWebhookSubSys:  notify.HelpWebhook,
-		config.DriveSubSys:          drive.HelpDrive,
-		config.BrowserSubSys:        browser.Help,
-		config.ILMSubSys:            ilm.Help,
+		"":                         helpSubSys, // Help for all sub-systems.
+		config.SiteSubSys:          config.SiteHelp,
+		config.RegionSubSys:        config.RegionHelp,
+		config.APISubSys:           api.Help,
+		config.StorageClassSubSys:  storageclass.Help,
+		config.CompressionSubSys:   compress.Help,
+		config.HealSubSys:          heal.Help,
+		config.ScannerSubSys:       scanner.Help,
+		config.IdentityTLSSubSys:   xtls.Help,
+		config.LoggerWebhookSubSys: logger.Help,
+		config.AuditWebhookSubSys:  logger.HelpWebhook,
+		config.NotifyWebhookSubSys: notify.HelpWebhook,
+		config.DriveSubSys:         drive.HelpDrive,
+		config.BrowserSubSys:       browser.Help,
+		config.ILMSubSys:           ilm.Help,
 	}
 
 	config.RegisterHelpSubSys(helpMap)
@@ -253,14 +253,10 @@ func validateConfig(ctx context.Context, s config.Config, subSys string) error {
 func lookupConfigs(s config.Config, objAPI ObjectLayer) {
 	ctx := GlobalContext
 
-	dnsURL, dnsUser, dnsPass, err := env.LookupEnv(config.EnvDNSWebhook)
-	if err != nil {
-		configLogIf(ctx, fmt.Errorf("Unable to initialize remote webhook DNS config %w", err))
-	}
-	if err == nil && dnsURL != "" {
+	if dnsURL := env.Get(config.EnvDNSWebhook, ""); dnsURL != "" {
 		bootstrapTraceMsg("initialize remote bucket DNS store")
+		var err error
 		globalDNSConfig, err = dns.NewOperatorDNS(dnsURL,
-			dns.Authentication(dnsUser, dnsPass),
 			dns.RootCAs(globalRootCAs))
 		if err != nil {
 			configLogIf(ctx, fmt.Errorf("Unable to initialize remote webhook DNS config %w", err))

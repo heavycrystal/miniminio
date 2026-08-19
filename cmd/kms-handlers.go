@@ -33,7 +33,7 @@ import (
 func (a kmsAPIHandlers) KMSStatusHandler(w http.ResponseWriter, r *http.Request) {
 	ctx := newContext(r, w, "KMSStatus")
 	defer logger.AuditLog(ctx, w, r, mustGetClaimsFromToken(r))
-	objectAPI, _ := validateAdminReq(ctx, w, r, policy.KMSStatusAction)
+	objectAPI, _ := validateAdminReq(ctx, w, r, policy.AdminAction(policy.KMSStatusAction))
 	if objectAPI == nil {
 		return
 	}
@@ -61,7 +61,7 @@ func (a kmsAPIHandlers) KMSMetricsHandler(w http.ResponseWriter, r *http.Request
 	ctx := newContext(r, w, "KMSMetrics")
 	defer logger.AuditLog(ctx, w, r, mustGetClaimsFromToken(r))
 
-	objectAPI, _ := validateAdminReq(ctx, w, r, policy.KMSMetricsAction)
+	objectAPI, _ := validateAdminReq(ctx, w, r, policy.AdminAction(policy.KMSMetricsAction))
 	if objectAPI == nil {
 		return
 	}
@@ -88,7 +88,7 @@ func (a kmsAPIHandlers) KMSAPIsHandler(w http.ResponseWriter, r *http.Request) {
 	ctx := newContext(r, w, "KMSAPIs")
 	defer logger.AuditLog(ctx, w, r, mustGetClaimsFromToken(r))
 
-	objectAPI, _ := validateAdminReq(ctx, w, r, policy.KMSAPIAction)
+	objectAPI, _ := validateAdminReq(ctx, w, r, policy.AdminAction(policy.KMSAPIAction))
 	if objectAPI == nil {
 		return
 	}
@@ -119,7 +119,7 @@ func (a kmsAPIHandlers) KMSVersionHandler(w http.ResponseWriter, r *http.Request
 	ctx := newContext(r, w, "KMSVersion")
 	defer logger.AuditLog(ctx, w, r, mustGetClaimsFromToken(r))
 
-	objectAPI, _ := validateAdminReq(ctx, w, r, policy.KMSVersionAction)
+	objectAPI, _ := validateAdminReq(ctx, w, r, policy.AdminAction(policy.KMSVersionAction))
 	if objectAPI == nil {
 		return
 	}
@@ -149,7 +149,7 @@ func (a kmsAPIHandlers) KMSCreateKeyHandler(w http.ResponseWriter, r *http.Reque
 	ctx := newContext(r, w, "KMSCreateKey")
 	defer logger.AuditLog(ctx, w, r, mustGetClaimsFromToken(r))
 
-	objectAPI, _ := validateAdminReq(ctx, w, r, policy.KMSCreateKeyAction)
+	objectAPI, _ := validateAdminReq(ctx, w, r, policy.AdminAction(policy.KMSCreateKeyAction))
 	if objectAPI == nil {
 		return
 	}
@@ -187,7 +187,7 @@ func (a kmsAPIHandlers) KMSListKeysHandler(w http.ResponseWriter, r *http.Reques
 	// This only checks if the action (kms:ListKeys) is allowed, it does not check
 	// each key name against the policy's Resources. We check that below, once
 	// we have the list of key names from the KMS.
-	objectAPI, _ := validateAdminReq(ctx, w, r, policy.KMSListKeysAction)
+	objectAPI, _ := validateAdminReq(ctx, w, r, policy.AdminAction(policy.KMSListKeysAction))
 	if objectAPI == nil {
 		return
 	}
@@ -234,7 +234,7 @@ func (a kmsAPIHandlers) KMSKeyStatusHandler(w http.ResponseWriter, r *http.Reque
 	ctx := newContext(r, w, "KMSKeyStatus")
 
 	defer logger.AuditLog(ctx, w, r, mustGetClaimsFromToken(r))
-	objectAPI, _ := validateAdminReq(ctx, w, r, policy.KMSKeyStatusAction)
+	objectAPI, _ := validateAdminReq(ctx, w, r, policy.AdminAction(policy.KMSKeyStatusAction))
 	if objectAPI == nil {
 		return
 	}

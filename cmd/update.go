@@ -31,9 +31,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/minio/minio/internal/env"
 	xhttp "github.com/minio/minio/internal/http"
 	"github.com/minio/minio/internal/logger"
-	"github.com/minio/pkg/v3/env"
 	xnet "github.com/minio/pkg/v3/net"
 	gopsutilcpu "github.com/shirou/gopsutil/v3/cpu"
 )
@@ -474,4 +474,3 @@ func getDownloadURL(releaseTag string) (downloadURL string) {
 
 	return MinioReleaseURL + "minio"
 }
-

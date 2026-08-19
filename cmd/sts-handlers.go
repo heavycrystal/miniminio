@@ -33,8 +33,8 @@ import (
 	"github.com/minio/madmin-go/v3"
 	"github.com/minio/minio/internal/auth"
 	"github.com/minio/minio/internal/config"
+	"github.com/minio/minio/internal/env"
 	xhttp "github.com/minio/minio/internal/http"
-	"github.com/minio/pkg/v3/env"
 	"github.com/minio/minio/internal/logger"
 	"github.com/minio/mux"
 	"github.com/minio/pkg/v3/policy"
@@ -43,12 +43,12 @@ import (
 
 const (
 	// STS API version.
-	stsAPIVersion             = "2011-06-15"
-	stsVersion                = "Version"
-	stsAction                 = "Action"
-	stsPolicy                 = "Policy"
-	stsDurationSeconds        = "DurationSeconds"
-	stsRevokeTokenType        = "TokenRevokeType"
+	stsAPIVersion      = "2011-06-15"
+	stsVersion         = "Version"
+	stsAction          = "Action"
+	stsPolicy          = "Policy"
+	stsDurationSeconds = "DurationSeconds"
+	stsRevokeTokenType = "TokenRevokeType"
 
 	// STS API action constants
 	clientCertificate = "AssumeRoleWithCertificate"
@@ -535,4 +535,3 @@ func (sts *stsAPIHandlers) AssumeRoleWithCertificate(w http.ResponseWriter, r *h
 	response.Metadata.RequestID = w.Header().Get(xhttp.AmzRequestID)
 	writeSuccessResponseXML(w, encodeResponse(response))
 }
-

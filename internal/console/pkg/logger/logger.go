@@ -31,15 +31,15 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/minio/pkg/v3/env"
+	"github.com/minio/minio/internal/env"
 
+	"github.com/minio/minio/internal/certs"
 	"github.com/minio/minio/internal/console/pkg"
-	"github.com/minio/pkg/v3/certs"
 
-	"github.com/minio/minio/internal/console/pkg/logger/config"
-	"github.com/minio/minio/internal/console/pkg/logger/message/log"
 	"github.com/minio/highwayhash"
 	"github.com/minio/minio-go/v7/pkg/set"
+	"github.com/minio/minio/internal/console/pkg/logger/config"
+	"github.com/minio/minio/internal/console/pkg/logger/message/log"
 )
 
 // HighwayHash key for logging in anonymous mode

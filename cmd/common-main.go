@@ -39,22 +39,21 @@ import (
 	"github.com/dustin/go-humanize"
 	fcolor "github.com/fatih/color"
 	"github.com/go-openapi/loads"
-	dns2 "github.com/miekg/dns"
 	"github.com/minio/cli"
-	consoleapi "github.com/minio/minio/internal/console/api"
-	"github.com/minio/minio/internal/console/api/operations"
-	consoleCerts "github.com/minio/minio/internal/console/pkg/certs"
 	"github.com/minio/madmin-go/v3"
 	"github.com/minio/minio-go/v7"
 	"github.com/minio/minio-go/v7/pkg/set"
 	"github.com/minio/minio/internal/auth"
+	"github.com/minio/minio/internal/certs"
 	"github.com/minio/minio/internal/color"
 	"github.com/minio/minio/internal/config"
+	consoleapi "github.com/minio/minio/internal/console/api"
+	"github.com/minio/minio/internal/console/api/operations"
+	consoleCerts "github.com/minio/minio/internal/console/pkg/certs"
+	"github.com/minio/minio/internal/env"
 	"github.com/minio/minio/internal/kms"
 	"github.com/minio/minio/internal/logger"
-	"github.com/minio/pkg/v3/certs"
 	"github.com/minio/pkg/v3/console"
-	"github.com/minio/pkg/v3/env"
 	xnet "github.com/minio/pkg/v3/net"
 	"golang.org/x/term"
 )
@@ -73,7 +72,6 @@ func init() {
 	if env.Get("NO_COLOR", "") != "" || env.Get("TERM", "") == "dumb" {
 		color.TurnOff()
 	}
-
 
 	logger.Init(GOPATH, GOROOT)
 	logger.RegisterError(config.FmtError)
@@ -184,7 +182,6 @@ func minioConfigToConsoleFeatures() {
 
 }
 
-
 func initConsoleServer() (*consoleapi.Server, error) {
 	// unset all console_ environment variables.
 	for _, cenv := range env.List(consolePrefix) {
@@ -223,8 +220,7 @@ func initConsoleServer() (*consoleapi.Server, error) {
 
 	// Pass in console application config. This needs to happen before the
 	// ConfigureAPI() call.
-	consoleapi.GlobalMinIOConfig = consoleapi.MinIOConfig{
-	}
+	consoleapi.GlobalMinIOConfig = consoleapi.MinIOConfig{}
 
 	server := consoleapi.NewServer(api)
 	// register all APIs
@@ -683,7 +679,7 @@ func serverHandleEnvVars() {
 	domains := env.Get(config.EnvDomain, "")
 	if len(domains) != 0 {
 		for domainName := range strings.SplitSeq(domains, config.ValueSeparator) {
-			if _, ok := dns2.IsDomainName(domainName); !ok {
+			if !isDomainName(domainName) {
 				logger.Fatal(config.ErrInvalidDomainValue(nil).Msgf("Unknown value `%s`", domainName),
 					"Invalid MINIO_DOMAIN value in environment variable")
 			}
@@ -982,4 +978,66 @@ func (a bgCtx) Deadline() (deadline time.Time, ok bool) {
 
 func (a bgCtx) Value(key any) any {
 	return a.parent.Value(key)
+}
+
+// isDomainName checks if a string is a presentation-format domain name.
+// Copied verbatim from the Go standard library (net/dnsclient.go, isDomainName),
+// which does not export it. BSD-3-Clause, Copyright (c) The Go Authors.
+func isDomainName(s string) bool {
+	// The root domain name is valid. See golang.org/issue/45715.
+	if s == "." {
+		return true
+	}
+
+	// See RFC 1035, RFC 3696.
+	// Presentation format has dots before every label except the first, and the
+	// terminal empty label is optional here because we assume fully-qualified
+	// (absolute) input. We must therefore reserve space for the first and last
+	// labels' length octets in wire format, where they are necessary and the
+	// maximum total length is 255.
+	// So our _effective_ maximum is 253, but 254 is not rejected if the last
+	// character is a dot.
+	l := len(s)
+	if l == 0 || l > 254 || l == 254 && s[l-1] != '.' {
+		return false
+	}
+
+	last := byte('.')
+	nonNumeric := false // true once we've seen a letter or hyphen
+	partlen := 0
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		default:
+			return false
+		case 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || c == '_':
+			nonNumeric = true
+			partlen++
+		case '0' <= c && c <= '9':
+			// fine
+			partlen++
+		case c == '-':
+			// Byte before dash cannot be dot.
+			if last == '.' {
+				return false
+			}
+			partlen++
+			nonNumeric = true
+		case c == '.':
+			// Byte before dot cannot be dot, dash.
+			if last == '.' || last == '-' {
+				return false
+			}
+			if partlen > 63 || partlen == 0 {
+				return false
+			}
+			partlen = 0
+		}
+		last = c
+	}
+	if last == '-' || partlen > 63 {
+		return false
+	}
+
+	return nonNumeric
 }

@@ -45,16 +45,16 @@ import (
 	"github.com/minio/minio-go/v7/pkg/set"
 	"github.com/minio/minio/internal/auth"
 	"github.com/minio/minio/internal/bucket/bandwidth"
+	"github.com/minio/minio/internal/certs"
 	"github.com/minio/minio/internal/color"
 	"github.com/minio/minio/internal/config"
 	"github.com/minio/minio/internal/config/api"
+	"github.com/minio/minio/internal/env"
 	"github.com/minio/minio/internal/handlers"
 	"github.com/minio/minio/internal/hash/sha256"
 	xhttp "github.com/minio/minio/internal/http"
 	xioutil "github.com/minio/minio/internal/ioutil"
 	"github.com/minio/minio/internal/logger"
-	"github.com/minio/pkg/v3/certs"
-	"github.com/minio/pkg/v3/env"
 	"gopkg.in/yaml.v2"
 )
 
@@ -229,25 +229,13 @@ EXAMPLES:
 }
 
 func serverCmdArgs(ctx *cli.Context) []string {
-	v, _, _, err := env.LookupEnv(config.EnvArgs)
-	if err != nil {
-		logger.FatalIf(err, "Unable to validate passed arguments in %s:%s",
-			config.EnvArgs, os.Getenv(config.EnvArgs))
-	}
+	v := env.Get(config.EnvArgs, "")
 	if v == "" {
-		v, _, _, err = env.LookupEnv(config.EnvVolumes)
-		if err != nil {
-			logger.FatalIf(err, "Unable to validate passed arguments in %s:%s",
-				config.EnvVolumes, os.Getenv(config.EnvVolumes))
-		}
+		v = env.Get(config.EnvVolumes, "")
 	}
 	if v == "" {
 		// Fall back to older environment value MINIO_ENDPOINTS
-		v, _, _, err = env.LookupEnv(config.EnvEndpoints)
-		if err != nil {
-			logger.FatalIf(err, "Unable to validate passed arguments in %s:%s",
-				config.EnvEndpoints, os.Getenv(config.EnvEndpoints))
-		}
+		v = env.Get(config.EnvEndpoints, "")
 	}
 	if v == "" {
 		if !ctx.Args().Present() || ctx.Args().First() == "help" {
@@ -365,9 +353,6 @@ func serverHandleCmdArgs(ctxt serverCtxt) {
 	for _, publicCrt := range globalPublicCerts {
 		globalRootCAs.AddCert(publicCrt)
 	}
-
-	// Register root CAs for remote ENVs
-	env.RegisterGlobalCAs(globalRootCAs)
 
 	globalEndpoints, setupType, err = createServerEndpoints(globalMinioAddr, ctxt.Layout.pools, ctxt.Layout.legacy)
 	logger.FatalIf(err, "Invalid command line arguments")

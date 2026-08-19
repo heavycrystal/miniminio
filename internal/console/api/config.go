@@ -25,8 +25,8 @@ import (
 	"strings"
 	"time"
 
-	xcerts "github.com/minio/pkg/v3/certs"
-	"github.com/minio/pkg/v3/env"
+	xcerts "github.com/minio/minio/internal/certs"
+	"github.com/minio/minio/internal/env"
 	xnet "github.com/minio/pkg/v3/net"
 )
 

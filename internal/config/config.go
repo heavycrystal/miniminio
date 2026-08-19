@@ -31,7 +31,7 @@ import (
 	"github.com/minio/madmin-go/v3"
 	"github.com/minio/minio-go/v7/pkg/set"
 	"github.com/minio/minio/internal/auth"
-	"github.com/minio/pkg/v3/env"
+	"github.com/minio/minio/internal/env"
 )
 
 // ErrorConfig holds the config error types
@@ -99,20 +99,20 @@ const (
 
 // Top level config constants.
 const (
-	IdentityTLSSubSys = madmin.IdentityTLSSubSys
-	SiteSubSys           = madmin.SiteSubSys
-	RegionSubSys         = madmin.RegionSubSys
-	StorageClassSubSys   = madmin.StorageClassSubSys
-	APISubSys            = madmin.APISubSys
-	CompressionSubSys    = madmin.CompressionSubSys
-	LoggerWebhookSubSys  = madmin.LoggerWebhookSubSys
-	AuditWebhookSubSys   = madmin.AuditWebhookSubSys
-	HealSubSys           = madmin.HealSubSys
-	ScannerSubSys        = madmin.ScannerSubSys
-	CrawlerSubSys        = madmin.CrawlerSubSys
-	DriveSubSys          = madmin.DriveSubSys
-	BrowserSubSys        = madmin.BrowserSubSys
-	ILMSubSys            = madmin.ILMSubsys
+	IdentityTLSSubSys   = madmin.IdentityTLSSubSys
+	SiteSubSys          = madmin.SiteSubSys
+	RegionSubSys        = madmin.RegionSubSys
+	StorageClassSubSys  = madmin.StorageClassSubSys
+	APISubSys           = madmin.APISubSys
+	CompressionSubSys   = madmin.CompressionSubSys
+	LoggerWebhookSubSys = madmin.LoggerWebhookSubSys
+	AuditWebhookSubSys  = madmin.AuditWebhookSubSys
+	HealSubSys          = madmin.HealSubSys
+	ScannerSubSys       = madmin.ScannerSubSys
+	CrawlerSubSys       = madmin.CrawlerSubSys
+	DriveSubSys         = madmin.DriveSubSys
+	BrowserSubSys       = madmin.BrowserSubSys
+	ILMSubSys           = madmin.ILMSubsys
 
 	// Add new constants here (similar to above) if you add new fields to config.
 )

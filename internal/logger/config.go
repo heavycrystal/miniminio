@@ -25,7 +25,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/minio/pkg/v3/env"
+	"github.com/minio/minio/internal/env"
 	xnet "github.com/minio/pkg/v3/net"
 
 	"github.com/minio/minio/internal/config"

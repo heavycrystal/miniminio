@@ -23,8 +23,8 @@ import (
 	"strconv"
 	"time"
 
-	policies "github.com/minio/minio/internal/console/api/policy"
 	"github.com/minio/madmin-go/v3"
+	policies "github.com/minio/minio/internal/console/api/policy"
 
 	jwtgo "github.com/golang-jwt/jwt/v4"
 	"github.com/minio/pkg/v3/policy/condition"
@@ -135,7 +135,7 @@ func getSessionResponse(ctx context.Context, session *models.Principal) (*models
 	// Allow Create Access Key when admin:CreateServiceAccount is provided with a condition
 	for _, statement := range policy.Statements {
 		if statement.Effect == "Deny" && len(statement.Conditions) > 0 &&
-			statement.Actions.Contains(minioIAMPolicy.CreateServiceAccountAdminAction) {
+			statement.Actions.Contains(minioIAMPolicy.Action(minioIAMPolicy.CreateServiceAccountAdminAction)) {
 			defaultActions.Add(minioIAMPolicy.Action(minioIAMPolicy.CreateServiceAccountAdminAction))
 		}
 	}

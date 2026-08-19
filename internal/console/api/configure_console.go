@@ -39,14 +39,14 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/minio/minio-go/v7/pkg/credentials"
 	"github.com/minio/minio/internal/console/pkg/logger"
 	"github.com/minio/minio/internal/console/pkg/utils"
-	"github.com/minio/minio-go/v7/pkg/credentials"
 
 	"github.com/klauspost/compress/gzhttp"
 
 	portal_ui "github.com/minio/minio/internal/console/web-app"
-	"github.com/minio/pkg/v3/env"
+	"github.com/minio/minio/internal/env"
 	"github.com/minio/pkg/v3/mimedb"
 	xnet "github.com/minio/pkg/v3/net"
 

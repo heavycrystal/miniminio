@@ -20,7 +20,7 @@ import (
 	"time"
 
 	"github.com/minio/minio/internal/console/pkg/auth/utils"
-	"github.com/minio/pkg/v3/env"
+	"github.com/minio/minio/internal/env"
 )
 
 // GetConsoleSTSDuration returns the default session duration for the STS requested tokens (defaults to 12h)

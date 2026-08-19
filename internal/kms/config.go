@@ -26,7 +26,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/minio/pkg/v3/env"
+	"github.com/minio/minio/internal/env"
 )
 
 // Environment variables for static KMS key.

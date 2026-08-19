@@ -25,7 +25,7 @@ import (
 
 	"github.com/minio/minio/internal/console/pkg/logger/config"
 	"github.com/minio/minio/internal/console/pkg/logger/target/http"
-	"github.com/minio/pkg/v3/env"
+	"github.com/minio/minio/internal/env"
 )
 
 // NewConfig - initialize new logger config.

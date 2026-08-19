@@ -25,7 +25,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/minio/pkg/v3/certs"
+	"github.com/minio/minio/internal/certs"
 )
 
 // tlsClientSessionCacheSize is the cache size for client sessions.
