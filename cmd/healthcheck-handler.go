@@ -166,23 +166,6 @@ func ReadinessCheckHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if globalEtcdClient != nil {
-		// Borrowed from
-		// https://github.com/etcd-io/etcd/blob/main/etcdctl/ctlv3/command/ep_command.go#L118
-		ctx, cancel := context.WithTimeout(r.Context(), defaultContextTimeout)
-		defer cancel()
-		if _, err := globalEtcdClient.Get(ctx, "health"); err != nil {
-			// etcd unreachable throw an error..
-			switch r.Method {
-			case http.MethodHead:
-				apiErr := toAPIError(r.Context(), err)
-				writeResponse(w, apiErr.HTTPStatusCode, nil, mimeNone)
-			case http.MethodGet:
-				writeErrorResponse(r.Context(), w, toAPIError(r.Context(), err), r.URL)
-			}
-			return
-		}
-	}
 	writeResponse(w, http.StatusOK, nil, mimeNone)
 }
 

@@ -126,15 +126,6 @@ const (
 	veeamAgentSubstr  = "APN/1.0 Veeam/1.0"
 )
 
-func isVeeamSOSAPIObject(object string) bool {
-	switch object {
-	case systemXMLObject, capacityXMLObject:
-		return true
-	default:
-		return false
-	}
-}
-
 // isVeeamClient - returns true if the request is from Veeam client.
 func isVeeamClient(ctx context.Context) bool {
 	ri := logger.GetReqInfo(ctx)

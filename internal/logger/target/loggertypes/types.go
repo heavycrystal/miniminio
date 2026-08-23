@@ -17,7 +17,7 @@
 
 package loggertypes
 
-// TargetType indicates type of the target e.g. console, http, kafka
+// TargetType indicates type of the target e.g. console, http
 type TargetType uint8
 
 //go:generate stringer -type=TargetType -trimprefix=Target $GOFILE
@@ -27,7 +27,6 @@ const (
 	_ TargetType = iota
 	TargetConsole
 	TargetHTTP
-	TargetKafka
 )
 
 // TargetStats contains statistics for a target.

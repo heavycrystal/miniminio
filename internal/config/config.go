@@ -31,7 +31,7 @@ import (
 	"github.com/minio/madmin-go/v3"
 	"github.com/minio/minio-go/v7/pkg/set"
 	"github.com/minio/minio/internal/auth"
-	"github.com/minio/pkg/v3/env"
+	"github.com/minio/minio/internal/env"
 )
 
 // ErrorConfig holds the config error types
@@ -99,79 +99,38 @@ const (
 
 // Top level config constants.
 const (
-	PolicyOPASubSys      = madmin.PolicyOPASubSys
-	PolicyPluginSubSys   = madmin.PolicyPluginSubSys
-	IdentityOpenIDSubSys = madmin.IdentityOpenIDSubSys
-	IdentityLDAPSubSys   = madmin.IdentityLDAPSubSys
-	IdentityTLSSubSys    = madmin.IdentityTLSSubSys
-	IdentityPluginSubSys = madmin.IdentityPluginSubSys
-	SiteSubSys           = madmin.SiteSubSys
-	RegionSubSys         = madmin.RegionSubSys
-	EtcdSubSys           = madmin.EtcdSubSys
-	StorageClassSubSys   = madmin.StorageClassSubSys
-	APISubSys            = madmin.APISubSys
-	CompressionSubSys    = madmin.CompressionSubSys
-	LoggerWebhookSubSys  = madmin.LoggerWebhookSubSys
-	AuditWebhookSubSys   = madmin.AuditWebhookSubSys
-	AuditKafkaSubSys     = madmin.AuditKafkaSubSys
-	HealSubSys           = madmin.HealSubSys
-	ScannerSubSys        = madmin.ScannerSubSys
-	CrawlerSubSys        = madmin.CrawlerSubSys
-	SubnetSubSys         = madmin.SubnetSubSys
-	CallhomeSubSys       = madmin.CallhomeSubSys
-	DriveSubSys          = madmin.DriveSubSys
-	BatchSubSys          = madmin.BatchSubSys
-	BrowserSubSys        = madmin.BrowserSubSys
-	ILMSubSys            = madmin.ILMSubsys
+	IdentityTLSSubSys   = madmin.IdentityTLSSubSys
+	SiteSubSys          = madmin.SiteSubSys
+	RegionSubSys        = madmin.RegionSubSys
+	StorageClassSubSys  = madmin.StorageClassSubSys
+	APISubSys           = madmin.APISubSys
+	CompressionSubSys   = madmin.CompressionSubSys
+	LoggerWebhookSubSys = madmin.LoggerWebhookSubSys
+	AuditWebhookSubSys  = madmin.AuditWebhookSubSys
+	HealSubSys          = madmin.HealSubSys
+	ScannerSubSys       = madmin.ScannerSubSys
+	CrawlerSubSys       = madmin.CrawlerSubSys
+	DriveSubSys         = madmin.DriveSubSys
+	BrowserSubSys       = madmin.BrowserSubSys
+	ILMSubSys           = madmin.ILMSubsys
 
 	// Add new constants here (similar to above) if you add new fields to config.
 )
 
 // Notification config constants.
 const (
-	NotifyKafkaSubSys    = madmin.NotifyKafkaSubSys
-	NotifyMQTTSubSys     = madmin.NotifyMQTTSubSys
-	NotifyMySQLSubSys    = madmin.NotifyMySQLSubSys
-	NotifyNATSSubSys     = madmin.NotifyNATSSubSys
-	NotifyNSQSubSys      = madmin.NotifyNSQSubSys
-	NotifyESSubSys       = madmin.NotifyESSubSys
-	NotifyAMQPSubSys     = madmin.NotifyAMQPSubSys
-	NotifyPostgresSubSys = madmin.NotifyPostgresSubSys
-	NotifyRedisSubSys    = madmin.NotifyRedisSubSys
-	NotifyWebhookSubSys  = madmin.NotifyWebhookSubSys
-
-	// Add new constants here (similar to above) if you add new fields to config.
-)
-
-// Lambda config constants.
-const (
-	LambdaWebhookSubSys = madmin.LambdaWebhookSubSys
+	NotifyWebhookSubSys = madmin.NotifyWebhookSubSys
 )
 
 // NotifySubSystems - all notification sub-systems
 var NotifySubSystems = set.CreateStringSet(
-	NotifyKafkaSubSys,
-	NotifyMQTTSubSys,
-	NotifyMySQLSubSys,
-	NotifyNATSSubSys,
-	NotifyNSQSubSys,
-	NotifyESSubSys,
-	NotifyAMQPSubSys,
-	NotifyPostgresSubSys,
-	NotifyRedisSubSys,
 	NotifyWebhookSubSys,
-)
-
-// LambdaSubSystems - all lambda sub-systems
-var LambdaSubSystems = set.CreateStringSet(
-	LambdaWebhookSubSys,
 )
 
 // LoggerSubSystems - all sub-systems related to logger
 var LoggerSubSystems = set.CreateStringSet(
 	LoggerWebhookSubSys,
 	AuditWebhookSubSys,
-	AuditKafkaSubSys,
 )
 
 // SubSystems - all supported sub-systems
@@ -183,15 +142,11 @@ var SubSystemsDynamic = set.CreateStringSet(
 	CompressionSubSys,
 	ScannerSubSys,
 	HealSubSys,
-	SubnetSubSys,
-	CallhomeSubSys,
 	DriveSubSys,
 	LoggerWebhookSubSys,
 	AuditWebhookSubSys,
-	AuditKafkaSubSys,
 	StorageClassSubSys,
 	ILMSubSys,
-	BatchSubSys,
 	BrowserSubSys,
 )
 
@@ -199,22 +154,14 @@ var SubSystemsDynamic = set.CreateStringSet(
 var SubSystemsSingleTargets = set.CreateStringSet(
 	SiteSubSys,
 	RegionSubSys,
-	EtcdSubSys,
 	APISubSys,
 	StorageClassSubSys,
 	CompressionSubSys,
-	PolicyOPASubSys,
-	PolicyPluginSubSys,
-	IdentityLDAPSubSys,
 	IdentityTLSSubSys,
-	IdentityPluginSubSys,
 	HealSubSys,
 	ScannerSubSys,
-	SubnetSubSys,
-	CallhomeSubSys,
 	DriveSubSys,
 	ILMSubSys,
-	BatchSubSys,
 	BrowserSubSys,
 )
 
@@ -1163,7 +1110,7 @@ func getEnvVarName(subSys, target, param string) string {
 		Default, target)
 }
 
-var resolvableSubsystems = set.CreateStringSet(IdentityOpenIDSubSys, IdentityLDAPSubSys, PolicyPluginSubSys)
+var resolvableSubsystems = set.CreateStringSet()
 
 // ValueSource represents the source of a config parameter value.
 type ValueSource uint8

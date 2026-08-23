@@ -16,10 +16,6 @@ func replLogIf(ctx context.Context, err error, errKind ...any) {
 	logger.LogIf(ctx, "replication", err, errKind...)
 }
 
-func replLogOnceIf(ctx context.Context, err error, id string, errKind ...any) {
-	logger.LogOnceIf(ctx, "replication", err, id, errKind...)
-}
-
 func iamLogOnceIf(ctx context.Context, err error, id string, errKind ...any) {
 	logger.LogOnceIf(ctx, "iam", err, id, errKind...)
 }
@@ -28,18 +24,6 @@ func iamLogIf(ctx context.Context, err error, errKind ...any) {
 	if !errors.Is(err, grid.ErrDisconnected) {
 		logger.LogIf(ctx, "iam", err, errKind...)
 	}
-}
-
-func iamLogEvent(ctx context.Context, msg string, args ...any) {
-	logger.Event(ctx, "iam", msg, args...)
-}
-
-func rebalanceLogIf(ctx context.Context, err error, errKind ...any) {
-	logger.LogIf(ctx, "rebalance", err, errKind...)
-}
-
-func rebalanceLogEvent(ctx context.Context, msg string, args ...any) {
-	logger.Event(ctx, "rebalance", msg, args...)
 }
 
 func adminLogIf(ctx context.Context, err error, errKind ...any) {
@@ -88,14 +72,6 @@ func healingLogOnceIf(ctx context.Context, err error, errKind ...any) {
 	logger.LogIf(ctx, "healing", err, errKind...)
 }
 
-func batchLogIf(ctx context.Context, err error, errKind ...any) {
-	logger.LogIf(ctx, "batch", err, errKind...)
-}
-
-func batchLogOnceIf(ctx context.Context, err error, id string, errKind ...any) {
-	logger.LogOnceIf(ctx, "batch", err, id, errKind...)
-}
-
 func bootLogIf(ctx context.Context, err error, errKind ...any) {
 	logger.LogIf(ctx, "bootstrap", err, errKind...)
 }
@@ -114,10 +90,6 @@ func internalLogIf(ctx context.Context, err error, errKind ...any) {
 
 func internalLogOnceIf(ctx context.Context, err error, id string, errKind ...any) {
 	logger.LogOnceIf(ctx, "internal", err, id, errKind...)
-}
-
-func transitionLogIf(ctx context.Context, err error, errKind ...any) {
-	logger.LogIf(ctx, "transition", err, errKind...)
 }
 
 func configLogIf(ctx context.Context, err error, errKind ...any) {
@@ -168,36 +140,12 @@ func storageLogOnceIf(ctx context.Context, err error, id string, errKind ...any)
 	logger.LogOnceIf(ctx, "storage", err, id, errKind...)
 }
 
-func decomLogIf(ctx context.Context, err error, errKind ...any) {
-	logger.LogIf(ctx, "decom", err, errKind...)
-}
-
-func decomLogOnceIf(ctx context.Context, err error, id string, errKind ...any) {
-	logger.LogOnceIf(ctx, "decom", err, id, errKind...)
-}
-
-func decomLogEvent(ctx context.Context, msg string, args ...any) {
-	logger.Event(ctx, "decom", msg, args...)
-}
-
-func etcdLogIf(ctx context.Context, err error, errKind ...any) {
-	logger.LogIf(ctx, "etcd", err, errKind...)
-}
-
-func etcdLogOnceIf(ctx context.Context, err error, id string, errKind ...any) {
-	logger.LogOnceIf(ctx, "etcd", err, id, errKind...)
-}
-
 func metricsLogIf(ctx context.Context, err error, errKind ...any) {
 	logger.LogIf(ctx, "metrics", err, errKind...)
 }
 
 func s3LogIf(ctx context.Context, err error, errKind ...any) {
 	logger.LogIf(ctx, "s3", err, errKind...)
-}
-
-func sftpLogOnceIf(ctx context.Context, err error, id string, errKind ...any) {
-	logger.LogOnceIf(ctx, "sftp", err, id, errKind...)
 }
 
 func shutdownLogIf(ctx context.Context, err error, errKind ...any) {
@@ -208,23 +156,6 @@ func stsLogIf(ctx context.Context, err error, errKind ...any) {
 	logger.LogIf(ctx, "sts", err, errKind...)
 }
 
-func tierLogIf(ctx context.Context, err error, errKind ...any) {
-	logger.LogIf(ctx, "tier", err, errKind...)
-}
-
 func kmsLogIf(ctx context.Context, err error, errKind ...any) {
-	logger.LogIf(ctx, "kms", err, errKind...)
-}
-
-// KMSLogger permits access to kms module specific logging
-type KMSLogger struct{}
-
-// LogOnceIf is the implementation of LogOnceIf, accessible using the Logger interface
-func (l KMSLogger) LogOnceIf(ctx context.Context, err error, id string, errKind ...any) {
-	logger.LogOnceIf(ctx, "kms", err, id, errKind...)
-}
-
-// LogIf is the implementation of LogIf, accessible using the Logger interface
-func (l KMSLogger) LogIf(ctx context.Context, err error, errKind ...any) {
 	logger.LogIf(ctx, "kms", err, errKind...)
 }

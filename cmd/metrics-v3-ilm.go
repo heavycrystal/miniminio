@@ -42,11 +42,10 @@ func loadILMMetrics(_ context.Context, m MetricValues, _ *metricsCache) error {
 	if globalExpiryState != nil {
 		m.Set(expiryPendingTasks, float64(globalExpiryState.PendingTasks()))
 	}
-	if globalTransitionState != nil {
-		m.Set(transitionActiveTasks, float64(globalTransitionState.ActiveTasks()))
-		m.Set(transitionPendingTasks, float64(globalTransitionState.PendingTasks()))
-		m.Set(transitionMissedImmediateTasks, float64(globalTransitionState.MissedImmediateTasks()))
-	}
+	// Tiering has been removed; transition metrics are always zero.
+	m.Set(transitionActiveTasks, 0)
+	m.Set(transitionPendingTasks, 0)
+	m.Set(transitionMissedImmediateTasks, 0)
 	m.Set(versionsScanned, float64(globalScannerMetrics.lifetime(scannerMetricILM)))
 
 	return nil

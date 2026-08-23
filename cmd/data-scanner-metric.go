@@ -245,15 +245,6 @@ func (p *scannerMetrics) lastMinute(m scannerMetric) AccElem {
 	return val
 }
 
-// lifetimeActions returns the lifetime count of the specified ilm metric.
-func (p *scannerMetrics) lifetimeActions(a lifecycle.Action) uint64 {
-	if a == lifecycle.NoneAction || a >= lifecycle.ActionCount {
-		return 0
-	}
-	val := atomic.LoadUint64(&p.actions[a])
-	return val
-}
-
 // lastMinuteActions returns the last minute statistics of an ilm metric.
 func (p *scannerMetrics) lastMinuteActions(a lifecycle.Action) AccElem {
 	if a == lifecycle.NoneAction || a >= lifecycle.ActionCount {

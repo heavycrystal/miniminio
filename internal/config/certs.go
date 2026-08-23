@@ -25,7 +25,7 @@ import (
 	"errors"
 	"os"
 
-	"github.com/minio/pkg/v3/env"
+	"github.com/minio/minio/internal/env"
 )
 
 // EnvCertPassword is the environment variable which contains the password used

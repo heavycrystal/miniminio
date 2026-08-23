@@ -25,7 +25,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/minio/kms-go/kms"
 	"github.com/minio/madmin-go/v3"
 )
 
@@ -33,19 +32,14 @@ import (
 // and options for listing keys.
 type ListRequest struct {
 	// Prefix is an optional prefix for filtering names.
-	// A list operation only returns elements that match
-	// this prefix.
-	// An empty prefix matches any value.
 	Prefix string
 
 	// ContinueAt is the name of the element from where
-	// a listing should continue. It allows paginated
-	// listings.
+	// a listing should continue.
 	ContinueAt string
 
 	// Limit limits the number of elements returned by
-	// a single list operation. If <= 0, a reasonable
-	// limit is selected automatically.
+	// a single list operation.
 	Limit int
 }
 
@@ -71,12 +65,7 @@ type GenerateKeyRequest struct {
 	Name string
 
 	// AssociatedData is optional data that is cryptographically
-	// associated with the generated data key. The same data
-	// must be provided when decrypting an encrypted data key.
-	//
-	// Typically, associated data is some metadata about the
-	// data key. For example, the name of the object for which
-	// the data key is used.
+	// associated with the generated data key.
 	AssociatedData Context
 }
 
@@ -88,8 +77,7 @@ type DecryptRequest struct {
 	Name string
 
 	// Version is the version of the master used for
-	// decryption. If empty, the latest key version
-	// is used.
+	// decryption.
 	Version int
 
 	// Ciphertext is the encrypted data that gets
@@ -97,8 +85,6 @@ type DecryptRequest struct {
 	Ciphertext []byte
 
 	// AssociatedData is the crypto. associated data.
-	// It must match the data used during encryption
-	// or data key generation.
 	AssociatedData Context
 }
 
@@ -140,8 +126,7 @@ var defaultLatencyBuckets = []time.Duration{
 // It implements various cryptographic operations,
 // like data key generation and decryption.
 type KMS struct {
-	// Type identifies the KMS implementation. Either,
-	// MinKMS, MinKES or Builtin.
+	// Type identifies the KMS implementation.
 	Type Type
 
 	// The default key, used for generating new data keys
@@ -157,16 +142,11 @@ type KMS struct {
 }
 
 // Version returns version information about the KMS.
-//
-// TODO(aead): refactor this API call since it does not account
-// for multiple KMS/KES servers.
 func (k *KMS) Version(ctx context.Context) (string, error) {
 	return k.conn.Version(ctx)
 }
 
 // APIs returns a list of KMS server APIs.
-//
-// TODO(aead): remove this API since it's hardly useful.
 func (k *KMS) APIs(ctx context.Context) ([]madmin.KMSAPI, error) {
 	return k.conn.APIs(ctx)
 }
@@ -187,9 +167,6 @@ func (k *KMS) Metrics(ctx context.Context) (*Metrics, error) {
 }
 
 // Status returns status information about the KMS.
-//
-// TODO(aead): refactor this API call since it does not account
-// for multiple KMS/KES servers.
 func (k *KMS) Status(ctx context.Context) (*madmin.KMSStatus, error) {
 	endpoints, err := k.conn.Status(ctx)
 	if err != nil {
@@ -262,10 +239,6 @@ func (k *KMS) MAC(ctx context.Context, req *MACRequest) ([]byte, error) {
 }
 
 func (k *KMS) updateMetrics(err error, latency time.Duration) {
-	// First, update the latency histogram
-	// Therefore, find the first bucket that holds the counter for
-	// requests with a latency at least as large as the given request
-	// latency and update its and all subsequent counters.
 	bucket := slices.IndexFunc(k.latencyBuckets, func(b time.Duration) bool { return latency < b })
 	if bucket < 0 {
 		bucket = len(k.latencyBuckets) - 1
@@ -274,7 +247,6 @@ func (k *KMS) updateMetrics(err error, latency time.Duration) {
 		k.latency[i].Add(1)
 	}
 
-	// Next, update the request counters
 	if err == nil {
 		k.reqOK.Add(1)
 		return
@@ -286,135 +258,4 @@ func (k *KMS) updateMetrics(err error, latency time.Duration) {
 	} else {
 		k.reqErr.Add(1)
 	}
-}
-
-type kmsConn struct {
-	endpoints  []string
-	enclave    string
-	defaultKey string
-	client     *kms.Client
-}
-
-func (c *kmsConn) Version(ctx context.Context) (string, error) {
-	resp, err := c.client.Version(ctx, &kms.VersionRequest{})
-	if len(resp) == 0 && err != nil {
-		return "", err
-	}
-	return resp[0].Version, nil
-}
-
-func (c *kmsConn) APIs(ctx context.Context) ([]madmin.KMSAPI, error) {
-	return nil, ErrNotSupported
-}
-
-func (c *kmsConn) Status(ctx context.Context) (map[string]madmin.ItemState, error) {
-	stat := make(map[string]madmin.ItemState, len(c.endpoints))
-	resp, err := c.client.Version(ctx, &kms.VersionRequest{})
-
-	for _, r := range resp {
-		stat[r.Host] = madmin.ItemOnline
-	}
-	for _, e := range kms.UnwrapHostErrors(err) {
-		stat[e.Host] = madmin.ItemOffline
-	}
-	return stat, nil
-}
-
-func (c *kmsConn) ListKeys(ctx context.Context, req *ListRequest) ([]madmin.KMSKeyInfo, string, error) {
-	resp, err := c.client.ListKeys(ctx, &kms.ListRequest{
-		Enclave:    c.enclave,
-		Prefix:     req.Prefix,
-		ContinueAt: req.ContinueAt,
-		Limit:      req.Limit,
-	})
-	if err != nil {
-		return nil, "", errListingKeysFailed(err)
-	}
-
-	keyInfos := make([]madmin.KMSKeyInfo, len(resp.Items))
-	for i, v := range resp.Items {
-		keyInfos[i].Name = v.Name
-		keyInfos[i].CreatedAt = v.CreatedAt
-		keyInfos[i].CreatedBy = v.CreatedBy.String()
-	}
-	return keyInfos, resp.ContinueAt, nil
-}
-
-func (c *kmsConn) CreateKey(ctx context.Context, req *CreateKeyRequest) error {
-	if err := c.client.CreateKey(ctx, c.enclave, &kms.CreateKeyRequest{
-		Name: req.Name,
-	}); err != nil {
-		if errors.Is(err, kms.ErrKeyExists) {
-			return ErrKeyExists
-		}
-		if errors.Is(err, kms.ErrPermission) {
-			return ErrPermission
-		}
-		return errKeyCreationFailed(err)
-	}
-	return nil
-}
-
-func (c *kmsConn) GenerateKey(ctx context.Context, req *GenerateKeyRequest) (DEK, error) {
-	aad, err := req.AssociatedData.MarshalText()
-	if err != nil {
-		return DEK{}, err
-	}
-
-	name := req.Name
-	if name == "" {
-		name = c.defaultKey
-	}
-
-	resp, err := c.client.GenerateKey(ctx, c.enclave, &kms.GenerateKeyRequest{
-		Name:           name,
-		AssociatedData: aad,
-		Length:         32,
-	})
-	if err != nil {
-		if errors.Is(err, kms.ErrKeyNotFound) {
-			return DEK{}, ErrKeyNotFound
-		}
-		if errors.Is(err, kms.ErrPermission) {
-			return DEK{}, ErrPermission
-		}
-		return DEK{}, errKeyGenerationFailed(err)
-	}
-
-	return DEK{
-		KeyID:      name,
-		Version:    resp[0].Version,
-		Plaintext:  resp[0].Plaintext,
-		Ciphertext: resp[0].Ciphertext,
-	}, nil
-}
-
-func (c *kmsConn) Decrypt(ctx context.Context, req *DecryptRequest) ([]byte, error) {
-	aad, err := req.AssociatedData.MarshalText()
-	if err != nil {
-		return nil, err
-	}
-
-	ciphertext, _ := parseCiphertext(req.Ciphertext)
-	resp, err := c.client.Decrypt(ctx, c.enclave, &kms.DecryptRequest{
-		Name:           req.Name,
-		Ciphertext:     ciphertext,
-		AssociatedData: aad,
-	})
-	if err != nil {
-		if errors.Is(err, kms.ErrKeyNotFound) {
-			return nil, ErrKeyNotFound
-		}
-		if errors.Is(err, kms.ErrPermission) {
-			return nil, ErrPermission
-		}
-		return nil, errDecryptionFailed(err)
-	}
-	return resp[0].Plaintext, nil
-}
-
-// MAC generates the checksum of the given req.Message using the key
-// with the req.Name at the KMS.
-func (*kmsConn) MAC(context.Context, *MACRequest) ([]byte, error) {
-	return nil, ErrNotSupported
 }

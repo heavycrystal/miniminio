@@ -31,12 +31,10 @@ import (
 
 	"github.com/dustin/go-humanize"
 	"github.com/minio/minio-go/v7/pkg/s3utils"
-	"github.com/minio/minio-go/v7/pkg/set"
 	"github.com/minio/minio/internal/grid"
 	xnet "github.com/minio/pkg/v3/net"
 
 	"github.com/minio/minio/internal/amztime"
-	"github.com/minio/minio/internal/config/dns"
 	"github.com/minio/minio/internal/crypto"
 	xhttp "github.com/minio/minio/internal/http"
 	"github.com/minio/minio/internal/logger"
@@ -472,73 +470,13 @@ func setRequestValidityMiddleware(h http.Handler) http.Handler {
 }
 
 // setBucketForwardingMiddleware middleware forwards the path style requests
-// on a bucket to the right bucket location, bucket to IP configuration
-// is obtained from centralized etcd configuration service.
+// on a bucket to the right bucket location.
 func setBucketForwardingMiddleware(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if origin := w.Header().Get("Access-Control-Allow-Origin"); origin == "null" {
 			// This is a workaround change to ensure that "Origin: null"
 			// incoming request to a response back as "*" instead of "null"
 			w.Header().Set("Access-Control-Allow-Origin", "*")
-		}
-		if globalDNSConfig == nil || !globalBucketFederation ||
-			guessIsHealthCheckReq(r) || guessIsMetricsReq(r) ||
-			guessIsRPCReq(r) || guessIsLoginSTSReq(r) || isAdminReq(r) || isKMSReq(r) {
-			h.ServeHTTP(w, r)
-			return
-		}
-
-		bucket, object := request2BucketObjectName(r)
-
-		// Requests in federated setups for STS type calls which are
-		// performed at '/' resource should be routed by the muxer,
-		// the assumption is simply such that requests without a bucket
-		// in a federated setup cannot be proxied, so serve them at
-		// current server.
-		if bucket == "" {
-			h.ServeHTTP(w, r)
-			return
-		}
-
-		// MakeBucket requests should be handled at current endpoint
-		if r.Method == http.MethodPut && bucket != "" && object == "" && r.URL.RawQuery == "" {
-			h.ServeHTTP(w, r)
-			return
-		}
-
-		// CopyObject requests should be handled at current endpoint as path style
-		// requests have target bucket and object in URI and source details are in
-		// header fields
-		if r.Method == http.MethodPut && r.Header.Get(xhttp.AmzCopySource) != "" {
-			bucket, object = path2BucketObject(r.Header.Get(xhttp.AmzCopySource))
-			if bucket == "" || object == "" {
-				h.ServeHTTP(w, r)
-				return
-			}
-		}
-		sr, err := globalDNSConfig.Get(bucket)
-		if err != nil {
-			defer logger.AuditLog(r.Context(), w, r, mustGetClaimsFromToken(r))
-			if err == dns.ErrNoEntriesFound {
-				writeErrorResponse(r.Context(), w, errorCodes.ToAPIErr(ErrNoSuchBucket), r.URL)
-			} else {
-				writeErrorResponse(r.Context(), w, toAPIError(r.Context(), err), r.URL)
-			}
-			return
-		}
-		if globalDomainIPs.Intersection(set.CreateStringSet(getHostsSlice(sr)...)).IsEmpty() {
-			r.URL.Scheme = "http"
-			if globalIsTLS {
-				r.URL.Scheme = "https"
-			}
-			r.URL.Host = getHostFromSrv(sr)
-			// Make sure we remove any existing headers before
-			// proxying the request to another node.
-			for k := range w.Header() {
-				w.Header().Del(k)
-			}
-			globalForwarder.ServeHTTP(w, r)
-			return
 		}
 		h.ServeHTTP(w, r)
 	})

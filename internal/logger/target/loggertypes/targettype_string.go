@@ -10,12 +10,11 @@ func _() {
 	var x [1]struct{}
 	_ = x[TargetConsole-1]
 	_ = x[TargetHTTP-2]
-	_ = x[TargetKafka-3]
 }
 
-const _TargetType_name = "ConsoleHTTPKafka"
+const _TargetType_name = "ConsoleHTTP"
 
-var _TargetType_index = [...]uint8{0, 7, 11, 16}
+var _TargetType_index = [...]uint8{0, 7, 11}
 
 func (i TargetType) String() string {
 	i -= 1

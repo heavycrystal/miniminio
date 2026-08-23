@@ -28,9 +28,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/minio/minio/internal/ioutil"
-	"google.golang.org/api/googleapi"
 
 	"github.com/minio/madmin-go/v3"
 	"github.com/minio/minio-go/v7"
@@ -45,7 +43,6 @@ import (
 
 	objectlock "github.com/minio/minio/internal/bucket/object/lock"
 	"github.com/minio/minio/internal/bucket/versioning"
-	levent "github.com/minio/minio/internal/config/lambda/event"
 	"github.com/minio/minio/internal/event"
 	"github.com/minio/minio/internal/hash"
 	"github.com/minio/pkg/v3/policy"
@@ -2187,8 +2184,6 @@ func toAPIErrorCode(ctx context.Context, err error) (apiErr APIErrorCode) {
 		apiErr = ErrAdminGroupNotEmpty
 	case errGroupNameContainsReservedChars:
 		apiErr = ErrAdminInvalidGroupName
-	case errNoSuchJob:
-		apiErr = ErrAdminNoSuchJob
 	case errNoPolicyToAttachOrDetach:
 		apiErr = ErrAdminPolicyChangeAlreadyApplied
 	case errSignatureMismatch:
@@ -2413,10 +2408,6 @@ func toAPIErrorCode(ctx context.Context, err error) (apiErr APIErrorCode) {
 		apiErr = ErrARNNotification
 	case *event.ErrARNNotFound:
 		apiErr = ErrARNNotification
-	case *levent.ErrInvalidARN:
-		apiErr = ErrLambdaARNInvalid
-	case *levent.ErrARNNotFound:
-		apiErr = ErrLambdaARNNotFound
 	case *event.ErrUnknownRegion:
 		apiErr = ErrRegionNotification
 	case *event.ErrInvalidFilterName:
@@ -2484,12 +2475,6 @@ func toAPIError(ctx context.Context, err error) APIError {
 				Code:           e.APICode,
 				Description:    e.Err,
 				HTTPStatusCode: e.Code,
-			}
-		case batchReplicationJobError:
-			apiErr = APIError{
-				Description:    e.Description,
-				Code:           e.Code,
-				HTTPStatusCode: e.HTTPStatusCode,
 			}
 		case InvalidRange:
 			apiErr = APIError{
@@ -2566,24 +2551,6 @@ func toAPIError(ctx context.Context, err error) APIError {
 					HTTPStatusCode: http.StatusNotImplemented,
 				}
 			}
-		case *googleapi.Error:
-			apiErr = APIError{
-				Code:           "XGCSInternalError",
-				Description:    e.Message,
-				HTTPStatusCode: e.Code,
-			}
-			// GCS may send multiple errors, just pick the first one
-			// since S3 only sends one Error XML response.
-			if len(e.Errors) >= 1 {
-				apiErr.Code = e.Errors[0].Reason
-			}
-		case *azcore.ResponseError:
-			apiErr = APIError{
-				Code:           e.ErrorCode,
-				Description:    e.Error(),
-				HTTPStatusCode: e.StatusCode,
-			}
-			// Add more other SDK related errors here if any in future.
 		default:
 			//nolint:gocritic
 			if errors.Is(err, errMalformedEncoding) || errors.Is(err, errChunkTooBig) || errors.Is(err, strconv.ErrRange) {

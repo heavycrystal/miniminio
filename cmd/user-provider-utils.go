@@ -36,23 +36,6 @@ func getUserWithProvider(ctx context.Context, userProvider, user string, validat
 			}
 		}
 		return user, nil
-	case madmin.LDAPProvider:
-		if globalIAMSys.GetUsersSysType() != LDAPUsersSysType {
-			return "", errIAMActionNotAllowed
-		}
-		res, err := globalIAMSys.LDAPConfig.GetValidatedDNForUsername(user)
-		if res == nil {
-			err = errNoSuchUser
-		}
-		if err != nil {
-			if validate {
-				return "", err
-			}
-			if !globalIAMSys.LDAPConfig.ParsesAsDN(user) {
-				return "", errNoSuchUser
-			}
-		}
-		return res.NormDN, nil
 	default:
 		return "", errIAMActionNotAllowed
 	}
@@ -66,7 +49,7 @@ func guessUserProvider(credentials auth.Credentials) string {
 
 	claims := credentials.Claims
 	if _, ok := claims[ldapUser]; ok {
-		return madmin.LDAPProvider // ldap users
+		return madmin.LDAPProvider // ldap users (legacy)
 	}
 
 	if _, ok := claims[subClaim]; ok {
@@ -74,60 +57,19 @@ func guessUserProvider(credentials auth.Credentials) string {
 		if found {
 			return providerPrefix // this is true for certificate and custom providers
 		}
-		return madmin.OpenIDProvider // openid users are already hashed, so no separator
+		return madmin.OpenIDProvider // openid users are already hashed, so no separator (legacy)
 	}
 
 	return madmin.BuiltinProvider // default to internal
 }
 
-// getProviderInfoFromClaims - returns the provider info from the claims.
+// populateProviderInfoFromClaims - returns the provider info from the claims.
 func populateProviderInfoFromClaims(claims map[string]any, provider string, resp *madmin.InfoAccessKeyResp) {
 	resp.UserProvider = provider
 	switch provider {
 	case madmin.LDAPProvider:
 		resp.LDAPSpecificInfo = getLDAPInfoFromClaims(claims)
-	case madmin.OpenIDProvider:
-		resp.OpenIDSpecificInfo = getOpenIDInfoFromClaims(claims)
 	}
-}
-
-func getOpenIDCfgNameFromClaims(claims map[string]any) (string, bool) {
-	roleArn := claims[roleArnClaim]
-
-	s := globalServerConfig.Clone()
-	configs, err := globalIAMSys.OpenIDConfig.GetConfigList(s)
-	if err != nil {
-		return "", false
-	}
-	for _, cfg := range configs {
-		if cfg.RoleARN == roleArn {
-			return cfg.Name, true
-		}
-	}
-	return "", false
-}
-
-func getOpenIDInfoFromClaims(claims map[string]any) madmin.OpenIDSpecificAccessKeyInfo {
-	info := madmin.OpenIDSpecificAccessKeyInfo{}
-
-	cfgName, ok := getOpenIDCfgNameFromClaims(claims)
-	if !ok {
-		return info
-	}
-
-	info.ConfigName = cfgName
-	if displayNameClaim := globalIAMSys.OpenIDConfig.GetUserReadableClaim(cfgName); displayNameClaim != "" {
-		name, _ := claims[displayNameClaim].(string)
-		info.DisplayName = name
-		info.DisplayNameClaim = displayNameClaim
-	}
-	if idClaim := globalIAMSys.OpenIDConfig.GetUserIDClaim(cfgName); idClaim != "" {
-		id, _ := claims[idClaim].(string)
-		info.UserID = id
-		info.UserIDClaim = idClaim
-	}
-
-	return info
 }
 
 func getLDAPInfoFromClaims(claims map[string]any) madmin.LDAPSpecificAccessKeyInfo {

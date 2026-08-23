@@ -43,7 +43,6 @@ import (
 	"github.com/minio/minio/internal/event"
 	xioutil "github.com/minio/minio/internal/ioutil"
 	"github.com/minio/pkg/v3/console"
-	uatomic "go.uber.org/atomic"
 )
 
 const (
@@ -64,12 +63,19 @@ var (
 
 	// Sleeper values are updated when config is loaded.
 	scannerSleeper                       = newDynamicSleeper(2, time.Second, true) // Keep defaults same as config defaults
-	scannerCycle                         = uatomic.NewDuration(dataScannerStartDelay)
-	scannerIdleMode                      = uatomic.NewInt32(0) // default is throttled when idle
-	scannerExcessObjectVersions          = uatomic.NewInt64(100)
-	scannerExcessObjectVersionsTotalSize = uatomic.NewInt64(1024 * 1024 * 1024 * 1024) // 1 TB
-	scannerExcessFolders                 = uatomic.NewInt64(50000)
+	scannerCycle                         atomic.Int64  // stores duration as nanoseconds; default is dataScannerStartDelay
+	scannerIdleMode                      atomic.Int32  // default is throttled when idle (0)
+	scannerExcessObjectVersions          atomic.Int64  // default 100
+	scannerExcessObjectVersionsTotalSize atomic.Int64  // default 1 TB
+	scannerExcessFolders                 atomic.Int64  // default 50000
 )
+
+func init() {
+	scannerCycle.Store(int64(dataScannerStartDelay))
+	scannerExcessObjectVersions.Store(100)
+	scannerExcessObjectVersionsTotalSize.Store(1024 * 1024 * 1024 * 1024) // 1 TB
+	scannerExcessFolders.Store(50000)
+}
 
 // initDataScanner will start the scanner in the background.
 func initDataScanner(ctx context.Context, objAPI ObjectLayer) {
@@ -78,7 +84,7 @@ func initDataScanner(ctx context.Context, objAPI ObjectLayer) {
 		// Run the data scanner in a loop
 		for {
 			runDataScanner(ctx, objAPI)
-			duration := max(time.Duration(r.Float64()*float64(scannerCycle.Load())),
+			duration := max(time.Duration(r.Float64()*float64(time.Duration(scannerCycle.Load()))),
 				// Make sure to sleep at least a second to avoid high CPU ticks.
 				time.Second)
 			time.Sleep(duration)
@@ -169,7 +175,7 @@ func runDataScanner(ctx context.Context, objAPI ObjectLayer) {
 		bugLogIf(ctx, err)
 	}
 
-	scannerTimer := time.NewTimer(scannerCycle.Load())
+	scannerTimer := time.NewTimer(time.Duration(scannerCycle.Load()))
 	defer scannerTimer.Stop()
 	defer globalScannerMetrics.setCycle(nil)
 
@@ -180,7 +186,7 @@ func runDataScanner(ctx context.Context, objAPI ObjectLayer) {
 		case <-scannerTimer.C:
 			// Reset the timer for next cycle.
 			// If scanner takes longer we start at once.
-			scannerTimer.Reset(scannerCycle.Load())
+			scannerTimer.Reset(time.Duration(scannerCycle.Load()))
 
 			stopFn := globalScannerMetrics.log(scannerMetricScanCycle)
 			cycleInfo.current = cycleInfo.next

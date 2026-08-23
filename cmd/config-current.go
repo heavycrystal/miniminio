@@ -30,57 +30,35 @@ import (
 	"github.com/minio/madmin-go/v3"
 	"github.com/minio/minio/internal/config"
 	"github.com/minio/minio/internal/config/api"
-	"github.com/minio/minio/internal/config/batch"
-	"github.com/minio/minio/internal/config/callhome"
 	"github.com/minio/minio/internal/config/compress"
 	"github.com/minio/minio/internal/config/dns"
 	"github.com/minio/minio/internal/config/drive"
-	"github.com/minio/minio/internal/config/etcd"
 	"github.com/minio/minio/internal/config/heal"
-	xldap "github.com/minio/minio/internal/config/identity/ldap"
-	"github.com/minio/minio/internal/config/identity/openid"
-	idplugin "github.com/minio/minio/internal/config/identity/plugin"
 	xtls "github.com/minio/minio/internal/config/identity/tls"
 	"github.com/minio/minio/internal/config/ilm"
-	"github.com/minio/minio/internal/config/lambda"
 	"github.com/minio/minio/internal/config/notify"
-	"github.com/minio/minio/internal/config/policy/opa"
-	polplugin "github.com/minio/minio/internal/config/policy/plugin"
 	"github.com/minio/minio/internal/config/scanner"
 	"github.com/minio/minio/internal/config/storageclass"
-	"github.com/minio/minio/internal/config/subnet"
 	"github.com/minio/minio/internal/crypto"
-	xhttp "github.com/minio/minio/internal/http"
+	"github.com/minio/minio/internal/env"
 	"github.com/minio/minio/internal/logger"
-	"github.com/minio/pkg/v3/env"
 )
 
 func initHelp() {
 	kvs := map[string]config.KVS{
-		config.EtcdSubSys:           etcd.DefaultKVS,
-		config.CompressionSubSys:    compress.DefaultKVS,
-		config.IdentityLDAPSubSys:   xldap.DefaultKVS,
-		config.IdentityOpenIDSubSys: openid.DefaultKVS,
-		config.IdentityTLSSubSys:    xtls.DefaultKVS,
-		config.IdentityPluginSubSys: idplugin.DefaultKVS,
-		config.PolicyOPASubSys:      opa.DefaultKVS,
-		config.PolicyPluginSubSys:   polplugin.DefaultKVS,
-		config.SiteSubSys:           config.DefaultSiteKVS,
-		config.RegionSubSys:         config.DefaultRegionKVS,
-		config.APISubSys:            api.DefaultKVS,
-		config.LoggerWebhookSubSys:  logger.DefaultLoggerWebhookKVS,
-		config.AuditWebhookSubSys:   logger.DefaultAuditWebhookKVS,
-		config.AuditKafkaSubSys:     logger.DefaultAuditKafkaKVS,
-		config.ScannerSubSys:        scanner.DefaultKVS,
-		config.SubnetSubSys:         subnet.DefaultKVS,
-		config.CallhomeSubSys:       callhome.DefaultKVS,
-		config.DriveSubSys:          drive.DefaultKVS,
-		config.ILMSubSys:            ilm.DefaultKVS,
-		config.BatchSubSys:          batch.DefaultKVS,
-		config.BrowserSubSys:        browser.DefaultKVS,
+		config.CompressionSubSys:   compress.DefaultKVS,
+		config.IdentityTLSSubSys:   xtls.DefaultKVS,
+		config.SiteSubSys:          config.DefaultSiteKVS,
+		config.RegionSubSys:        config.DefaultRegionKVS,
+		config.APISubSys:           api.DefaultKVS,
+		config.LoggerWebhookSubSys: logger.DefaultLoggerWebhookKVS,
+		config.AuditWebhookSubSys:  logger.DefaultAuditWebhookKVS,
+		config.ScannerSubSys:       scanner.DefaultKVS,
+		config.DriveSubSys:         drive.DefaultKVS,
+		config.ILMSubSys:           ilm.DefaultKVS,
+		config.BrowserSubSys:       browser.DefaultKVS,
 	}
 	maps.Copy(kvs, notify.DefaultNotificationKVS)
-	maps.Copy(kvs, lambda.DefaultLambdaKVS)
 	if globalIsErasure {
 		kvs[config.StorageClassSubSys] = storageclass.DefaultKVS
 		kvs[config.HealSubSys] = heal.DefaultKVS
@@ -89,18 +67,6 @@ func initHelp() {
 
 	// Captures help for each sub-system
 	helpSubSys := config.HelpKVS{
-		config.HelpKV{
-			Key:         config.SubnetSubSys,
-			Type:        "string",
-			Description: "register Enterprise license for the cluster",
-			Optional:    true,
-		},
-		config.HelpKV{
-			Key:         config.CallhomeSubSys,
-			Type:        "string",
-			Description: "enable callhome to MinIO SUBNET",
-			Optional:    true,
-		},
 		config.HelpKV{
 			Key:         config.DriveSubSys,
 			Description: "enable drive specific settings",
@@ -118,33 +84,12 @@ func initHelp() {
 			Description: "manage namespace scanning for usage calculation, lifecycle, healing and more",
 		},
 		config.HelpKV{
-			Key:         config.BatchSubSys,
-			Description: "manage batch job workers and wait times",
-		},
-		config.HelpKV{
 			Key:         config.CompressionSubSys,
 			Description: "enable server side compression of objects",
 		},
 		config.HelpKV{
-			Key:             config.IdentityOpenIDSubSys,
-			Description:     "enable OpenID SSO support",
-			MultipleTargets: true,
-		},
-		config.HelpKV{
-			Key:         config.IdentityLDAPSubSys,
-			Description: "enable LDAP SSO support",
-		},
-		config.HelpKV{
 			Key:         config.IdentityTLSSubSys,
 			Description: "enable X.509 TLS certificate SSO support",
-		},
-		config.HelpKV{
-			Key:         config.IdentityPluginSubSys,
-			Description: "enable Identity Plugin via external hook",
-		},
-		config.HelpKV{
-			Key:         config.PolicyPluginSubSys,
-			Description: "enable Access Management Plugin for policy enforcement",
 		},
 		config.HelpKV{
 			Key:             config.LoggerWebhookSubSys,
@@ -157,68 +102,9 @@ func initHelp() {
 			MultipleTargets: true,
 		},
 		config.HelpKV{
-			Key:             config.AuditKafkaSubSys,
-			Description:     "send audit logs to kafka endpoints",
-			MultipleTargets: true,
-		},
-		config.HelpKV{
 			Key:             config.NotifyWebhookSubSys,
 			Description:     "publish bucket notifications to webhook endpoints",
 			MultipleTargets: true,
-		},
-		config.HelpKV{
-			Key:             config.NotifyAMQPSubSys,
-			Description:     "publish bucket notifications to AMQP endpoints",
-			MultipleTargets: true,
-		},
-		config.HelpKV{
-			Key:             config.NotifyKafkaSubSys,
-			Description:     "publish bucket notifications to Kafka endpoints",
-			MultipleTargets: true,
-		},
-		config.HelpKV{
-			Key:             config.NotifyMQTTSubSys,
-			Description:     "publish bucket notifications to MQTT endpoints",
-			MultipleTargets: true,
-		},
-		config.HelpKV{
-			Key:             config.NotifyNATSSubSys,
-			Description:     "publish bucket notifications to NATS endpoints",
-			MultipleTargets: true,
-		},
-		config.HelpKV{
-			Key:             config.NotifyNSQSubSys,
-			Description:     "publish bucket notifications to NSQ endpoints",
-			MultipleTargets: true,
-		},
-		config.HelpKV{
-			Key:             config.NotifyMySQLSubSys,
-			Description:     "publish bucket notifications to MySQL databases",
-			MultipleTargets: true,
-		},
-		config.HelpKV{
-			Key:             config.NotifyPostgresSubSys,
-			Description:     "publish bucket notifications to Postgres databases",
-			MultipleTargets: true,
-		},
-		config.HelpKV{
-			Key:             config.NotifyESSubSys,
-			Description:     "publish bucket notifications to Elasticsearch endpoints",
-			MultipleTargets: true,
-		},
-		config.HelpKV{
-			Key:             config.NotifyRedisSubSys,
-			Description:     "publish bucket notifications to Redis datastores",
-			MultipleTargets: true,
-		},
-		config.HelpKV{
-			Key:             config.LambdaWebhookSubSys,
-			Description:     "manage remote lambda functions",
-			MultipleTargets: true,
-		},
-		config.HelpKV{
-			Key:         config.EtcdSubSys,
-			Description: "persist IAM assets externally to etcd",
 		},
 		config.HelpKV{
 			Key:         config.BrowserSubSys,
@@ -243,41 +129,21 @@ func initHelp() {
 	}
 
 	helpMap := map[string]config.HelpKVS{
-		"":                          helpSubSys, // Help for all sub-systems.
-		config.SiteSubSys:           config.SiteHelp,
-		config.RegionSubSys:         config.RegionHelp,
-		config.APISubSys:            api.Help,
-		config.StorageClassSubSys:   storageclass.Help,
-		config.EtcdSubSys:           etcd.Help,
-		config.CompressionSubSys:    compress.Help,
-		config.HealSubSys:           heal.Help,
-		config.BatchSubSys:          batch.Help,
-		config.ScannerSubSys:        scanner.Help,
-		config.IdentityOpenIDSubSys: openid.Help,
-		config.IdentityLDAPSubSys:   xldap.Help,
-		config.IdentityTLSSubSys:    xtls.Help,
-		config.IdentityPluginSubSys: idplugin.Help,
-		config.PolicyOPASubSys:      opa.Help,
-		config.PolicyPluginSubSys:   polplugin.Help,
-		config.LoggerWebhookSubSys:  logger.Help,
-		config.AuditWebhookSubSys:   logger.HelpWebhook,
-		config.AuditKafkaSubSys:     logger.HelpKafka,
-		config.NotifyAMQPSubSys:     notify.HelpAMQP,
-		config.NotifyKafkaSubSys:    notify.HelpKafka,
-		config.NotifyMQTTSubSys:     notify.HelpMQTT,
-		config.NotifyNATSSubSys:     notify.HelpNATS,
-		config.NotifyNSQSubSys:      notify.HelpNSQ,
-		config.NotifyMySQLSubSys:    notify.HelpMySQL,
-		config.NotifyPostgresSubSys: notify.HelpPostgres,
-		config.NotifyRedisSubSys:    notify.HelpRedis,
-		config.NotifyWebhookSubSys:  notify.HelpWebhook,
-		config.NotifyESSubSys:       notify.HelpES,
-		config.LambdaWebhookSubSys:  lambda.HelpWebhook,
-		config.SubnetSubSys:         subnet.HelpSubnet,
-		config.CallhomeSubSys:       callhome.HelpCallhome,
-		config.DriveSubSys:          drive.HelpDrive,
-		config.BrowserSubSys:        browser.Help,
-		config.ILMSubSys:            ilm.Help,
+		"":                         helpSubSys, // Help for all sub-systems.
+		config.SiteSubSys:          config.SiteHelp,
+		config.RegionSubSys:        config.RegionHelp,
+		config.APISubSys:           api.Help,
+		config.StorageClassSubSys:  storageclass.Help,
+		config.CompressionSubSys:   compress.Help,
+		config.HealSubSys:          heal.Help,
+		config.ScannerSubSys:       scanner.Help,
+		config.IdentityTLSSubSys:   xtls.Help,
+		config.LoggerWebhookSubSys: logger.Help,
+		config.AuditWebhookSubSys:  logger.HelpWebhook,
+		config.NotifyWebhookSubSys: notify.HelpWebhook,
+		config.DriveSubSys:         drive.HelpDrive,
+		config.BrowserSubSys:       browser.Help,
+		config.ILMSubSys:           ilm.Help,
 	}
 
 	config.RegisterHelpSubSys(helpMap)
@@ -287,10 +153,6 @@ func initHelp() {
 		config.RegionSubSys: {
 			Key:         config.RegionSubSys,
 			Description: "[DEPRECATED - use `site` instead] label the location of the server",
-		},
-		config.PolicyOPASubSys: {
-			Key:         config.PolicyOPASubSys,
-			Description: "[DEPRECATED - use `policy_plugin` instead] enable external OPA for policy enforcement",
 		},
 	}
 
@@ -311,10 +173,6 @@ func validateSubSysConfig(ctx context.Context, s config.Config, subSys string, o
 		}
 	case config.APISubSys:
 		if _, err := api.LookupConfig(s[config.APISubSys][config.Default]); err != nil {
-			return err
-		}
-	case config.BatchSubSys:
-		if _, err := batch.LookupConfig(s[config.BatchSubSys][config.Default]); err != nil {
 			return err
 		}
 	case config.StorageClassSubSys:
@@ -338,77 +196,13 @@ func validateSubSysConfig(ctx context.Context, s config.Config, subSys string, o
 		if _, err := scanner.LookupConfig(s[config.ScannerSubSys][config.Default]); err != nil {
 			return err
 		}
-	case config.EtcdSubSys:
-		etcdCfg, err := etcd.LookupConfig(s[config.EtcdSubSys][config.Default], globalRootCAs)
-		if err != nil {
-			return err
-		}
-		if etcdCfg.Enabled {
-			etcdClnt, err := etcd.New(etcdCfg)
-			if err != nil {
-				return err
-			}
-			etcdClnt.Close()
-		}
-	case config.IdentityOpenIDSubSys:
-		if _, err := openid.LookupConfig(s,
-			xhttp.WithUserAgent(NewHTTPTransport(), func() string {
-				return getUserAgent(getMinioMode())
-			}), xhttp.DrainBody, globalSite.Region()); err != nil {
-			return err
-		}
-	case config.IdentityLDAPSubSys:
-		cfg, err := xldap.Lookup(s, globalRootCAs)
-		if err != nil {
-			return err
-		}
-		if cfg.Enabled() {
-			conn, cerr := cfg.LDAP.Connect()
-			if cerr != nil {
-				return cerr
-			}
-			conn.Close()
-		}
 	case config.IdentityTLSSubSys:
 		if _, err := xtls.Lookup(s[config.IdentityTLSSubSys][config.Default]); err != nil {
 			return err
 		}
-	case config.IdentityPluginSubSys:
-		if _, err := idplugin.LookupConfig(s[config.IdentityPluginSubSys][config.Default],
-			NewHTTPTransport(), xhttp.DrainBody, globalSite.Region()); err != nil {
-			return err
-		}
-	case config.SubnetSubSys:
-		if _, err := subnet.LookupConfig(s[config.SubnetSubSys][config.Default], nil); err != nil {
-			return err
-		}
-	case config.CallhomeSubSys:
-		cfg, err := callhome.LookupConfig(s[config.CallhomeSubSys][config.Default])
-		if err != nil {
-			return err
-		}
-		// callhome cannot be enabled if license is not registered yet, throw an error.
-		if cfg.Enabled() && !globalSubnetConfig.Registered() {
-			return errors.New("Deployment is not registered with SUBNET. Please register the deployment via 'mc license register ALIAS'")
-		}
 	case config.DriveSubSys:
 		if _, err := drive.LookupConfig(s[config.DriveSubSys][config.Default]); err != nil {
 			return err
-		}
-	case config.PolicyOPASubSys:
-		// In case legacy OPA config is being set, we treat it as if the
-		// AuthZPlugin is being set.
-		subSys = config.PolicyPluginSubSys
-		fallthrough
-	case config.PolicyPluginSubSys:
-		if ppargs, err := polplugin.LookupConfig(s, GetDefaultConnSettings(), xhttp.DrainBody); err != nil {
-			return err
-		} else if ppargs.URL == nil {
-			// Check if legacy opa is configured.
-			if _, err := opa.LookupConfig(s[config.PolicyOPASubSys][config.Default],
-				NewHTTPTransport(), xhttp.DrainBody); err != nil {
-				return err
-			}
 		}
 	case config.BrowserSubSys:
 		if _, err := browser.LookupConfig(s[config.BrowserSubSys][config.Default]); err != nil {
@@ -424,12 +218,6 @@ func validateSubSysConfig(ctx context.Context, s config.Config, subSys string, o
 
 	if config.NotifySubSystems.Contains(subSys) {
 		if err := notify.TestSubSysNotificationTargets(ctx, s, subSys, NewHTTPTransport()); err != nil {
-			return err
-		}
-	}
-
-	if config.LambdaSubSystems.Contains(subSys) {
-		if err := lambda.TestSubSysLambdaTargets(GlobalContext, s, subSys, NewHTTPTransport()); err != nil {
 			return err
 		}
 	}
@@ -465,58 +253,15 @@ func validateConfig(ctx context.Context, s config.Config, subSys string) error {
 func lookupConfigs(s config.Config, objAPI ObjectLayer) {
 	ctx := GlobalContext
 
-	dnsURL, dnsUser, dnsPass, err := env.LookupEnv(config.EnvDNSWebhook)
-	if err != nil {
-		configLogIf(ctx, fmt.Errorf("Unable to initialize remote webhook DNS config %w", err))
-	}
-	if err == nil && dnsURL != "" {
+	if dnsURL := env.Get(config.EnvDNSWebhook, ""); dnsURL != "" {
 		bootstrapTraceMsg("initialize remote bucket DNS store")
+		var err error
 		globalDNSConfig, err = dns.NewOperatorDNS(dnsURL,
-			dns.Authentication(dnsUser, dnsPass),
 			dns.RootCAs(globalRootCAs))
 		if err != nil {
 			configLogIf(ctx, fmt.Errorf("Unable to initialize remote webhook DNS config %w", err))
 		}
 	}
-
-	etcdCfg, err := etcd.LookupConfig(s[config.EtcdSubSys][config.Default], globalRootCAs)
-	if err != nil {
-		configLogIf(ctx, fmt.Errorf("Unable to initialize etcd config: %w", err))
-	}
-
-	if etcdCfg.Enabled {
-		bootstrapTraceMsg("initialize etcd store")
-		globalEtcdClient, err = etcd.New(etcdCfg)
-		if err != nil {
-			configLogIf(ctx, fmt.Errorf("Unable to initialize etcd config: %w", err))
-		}
-
-		if len(globalDomainNames) != 0 && !globalDomainIPs.IsEmpty() && globalEtcdClient != nil {
-			if globalDNSConfig != nil {
-				// if global DNS is already configured, indicate with a warning, in case
-				// users are confused.
-				configLogIf(ctx, fmt.Errorf("DNS store is already configured with %s, etcd is not used for DNS store", globalDNSConfig))
-			} else {
-				globalDNSConfig, err = dns.NewCoreDNS(etcdCfg.Config,
-					dns.DomainNames(globalDomainNames),
-					dns.DomainIPs(globalDomainIPs),
-					dns.DomainPort(globalMinioPort),
-					dns.CoreDNSPath(etcdCfg.CoreDNSPath),
-				)
-				if err != nil {
-					configLogIf(ctx, fmt.Errorf("Unable to initialize DNS config for %s: %w",
-						globalDomainNames, err))
-				}
-			}
-		}
-	}
-
-	// Bucket federation is 'true' only when IAM assets are not namespaced
-	// per tenant and all tenants interested in globally available users
-	// if namespace was requested such as specifying etcdPathPrefix then
-	// we assume that users are interested in global bucket support
-	// but not federation.
-	globalBucketFederation = etcdCfg.PathPrefix == "" && etcdCfg.Enabled
 
 	siteCfg, err := config.LookupSite(s[config.SiteSubSys][config.Default], s[config.RegionSubSys][config.Default])
 	if err != nil {
@@ -535,12 +280,6 @@ func lookupConfigs(s config.Config, objAPI ObjectLayer) {
 	globalNotifyTargetList, err = notify.FetchEnabledTargets(GlobalContext, s, transport)
 	if err != nil {
 		configLogIf(ctx, fmt.Errorf("Unable to initialize notification target(s): %w", err))
-	}
-
-	bootstrapTraceMsg("initialize the lambda targets")
-	globalLambdaTargetList, err = lambda.FetchEnabledTargets(GlobalContext, s, transport)
-	if err != nil {
-		configLogIf(ctx, fmt.Errorf("Unable to initialize lambda target(s): %w", err))
 	}
 
 	bootstrapTraceMsg("applying the dynamic configuration")
@@ -581,13 +320,6 @@ func applyDynamicConfigForSubSys(ctx context.Context, objAPI ObjectLayer, s conf
 		} else {
 			globalHealConfig.Update(healCfg)
 		}
-	case config.BatchSubSys:
-		batchCfg, err := batch.LookupConfig(s[config.BatchSubSys][config.Default])
-		if err != nil {
-			errs = append(errs, fmt.Errorf("Unable to apply batch config: %w", err))
-		} else {
-			globalBatchConfig.Update(batchCfg)
-		}
 	case config.ScannerSubSys:
 		scannerCfg, err := scanner.LookupConfig(s[config.ScannerSubSys][config.Default])
 		if err != nil {
@@ -595,7 +327,7 @@ func applyDynamicConfigForSubSys(ctx context.Context, objAPI ObjectLayer, s conf
 		} else {
 			// update dynamic scanner values.
 			scannerIdleMode.Store(scannerCfg.IdleMode)
-			scannerCycle.Store(scannerCfg.Cycle)
+			scannerCycle.Store(int64(scannerCfg.Cycle))
 			scannerExcessObjectVersions.Store(scannerCfg.ExcessVersions)
 			scannerExcessFolders.Store(scannerCfg.ExcessFolders)
 			configLogIf(ctx, scannerSleeper.Update(scannerCfg.Delay, scannerCfg.MaxWait))
@@ -635,23 +367,6 @@ func applyDynamicConfigForSubSys(ctx context.Context, objAPI ObjectLayer, s conf
 		if errs := logger.UpdateAuditWebhooks(ctx, loggerCfg.AuditWebhook); len(errs) > 0 {
 			configLogIf(ctx, fmt.Errorf("Unable to update audit webhook targets: %v", errs))
 		}
-	case config.AuditKafkaSubSys:
-		loggerCfg, err := logger.LookupConfigForSubSys(ctx, s, config.AuditKafkaSubSys)
-		if err != nil {
-			configLogIf(ctx, fmt.Errorf("Unable to load audit kafka config: %w", err))
-		}
-		for n, l := range loggerCfg.AuditKafka {
-			if l.Enabled {
-				if l.TLS.Enable {
-					l.TLS.RootCAs = globalRootCAs
-				}
-				l.LogOnce = configLogOnceIf
-				loggerCfg.AuditKafka[n] = l
-			}
-		}
-		if errs := logger.UpdateAuditKafkaTargets(ctx, loggerCfg); len(errs) > 0 {
-			configLogIf(ctx, fmt.Errorf("Unable to update audit kafka targets: %v", errs))
-		}
 	case config.StorageClassSubSys:
 		for i, setDriveCount := range setDriveCounts {
 			sc, err := storageclass.LookupConfig(s[config.StorageClassSubSys][config.Default], setDriveCount)
@@ -661,25 +376,6 @@ func applyDynamicConfigForSubSys(ctx context.Context, objAPI ObjectLayer, s conf
 			}
 			if i == 0 {
 				globalStorageClass.Update(sc)
-			}
-		}
-	case config.SubnetSubSys:
-		subnetConfig, err := subnet.LookupConfig(s[config.SubnetSubSys][config.Default], globalRemoteTargetTransport)
-		if err != nil {
-			configLogIf(ctx, fmt.Errorf("Unable to parse subnet configuration: %w", err))
-		} else {
-			globalSubnetConfig.Update(subnetConfig, globalIsCICD)
-			globalSubnetConfig.ApplyEnv() // update environment settings for Console UI
-		}
-	case config.CallhomeSubSys:
-		callhomeCfg, err := callhome.LookupConfig(s[config.CallhomeSubSys][config.Default])
-		if err != nil {
-			configLogIf(ctx, fmt.Errorf("Unable to load callhome config: %w", err))
-		} else {
-			enable := callhomeCfg.Enable && !globalCallhomeConfig.Enabled()
-			globalCallhomeConfig.Update(callhomeCfg)
-			if enable {
-				initCallhome(ctx, objAPI)
 			}
 		}
 	case config.DriveSubSys:
@@ -703,9 +399,7 @@ func applyDynamicConfigForSubSys(ctx context.Context, objAPI ObjectLayer, s conf
 		if err != nil {
 			errs = append(errs, fmt.Errorf("Unable to apply ilm config: %w", err))
 		} else {
-			if globalTransitionState != nil {
-				globalTransitionState.UpdateWorkers(ilmCfg.TransitionWorkers)
-			}
+			// Tiering has been removed; transition workers config is ignored.
 			if globalExpiryState != nil {
 				globalExpiryState.ResizeWorkers(ilmCfg.ExpirationWorkers)
 			}

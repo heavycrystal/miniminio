@@ -45,16 +45,16 @@ import (
 	"github.com/minio/minio-go/v7/pkg/set"
 	"github.com/minio/minio/internal/auth"
 	"github.com/minio/minio/internal/bucket/bandwidth"
+	"github.com/minio/minio/internal/certs"
 	"github.com/minio/minio/internal/color"
 	"github.com/minio/minio/internal/config"
 	"github.com/minio/minio/internal/config/api"
+	"github.com/minio/minio/internal/env"
 	"github.com/minio/minio/internal/handlers"
 	"github.com/minio/minio/internal/hash/sha256"
 	xhttp "github.com/minio/minio/internal/http"
 	xioutil "github.com/minio/minio/internal/ioutil"
 	"github.com/minio/minio/internal/logger"
-	"github.com/minio/pkg/v3/certs"
-	"github.com/minio/pkg/v3/env"
 	"gopkg.in/yaml.v2"
 )
 
@@ -136,14 +136,6 @@ var ServerFlags = []cli.Flag{
 		Hidden: true,
 		Value:  2048,
 		EnvVar: "MINIO_MAX_IDLE_CONNS_PER_HOST",
-	},
-	cli.StringSliceFlag{
-		Name:  "ftp",
-		Usage: "enable and configure an FTP(Secure) server",
-	},
-	cli.StringSliceFlag{
-		Name:  "sftp",
-		Usage: "enable and configure an SFTP server",
 	},
 	cli.StringFlag{
 		Name:   "crossdomain-xml",
@@ -233,33 +225,17 @@ EXAMPLES:
      {{.Prompt}} {{.HelpName}} http://node{1...16}.example.com/mnt/export{1...32} \
             http://node{17...64}.example.com/mnt/export{1...64}
 
-  5. Start distributed MinIO server, with FTP and SFTP servers on all interfaces via port 8021, 8022 respectively
-     {{.Prompt}} {{.HelpName}} http://node{1...4}.example.com/mnt/export{1...4} \
-           --ftp="address=:8021" --ftp="passive-port-range=30000-40000" \
-           --sftp="address=:8022" --sftp="ssh-private-key=${HOME}/.ssh/id_rsa"
 `,
 }
 
 func serverCmdArgs(ctx *cli.Context) []string {
-	v, _, _, err := env.LookupEnv(config.EnvArgs)
-	if err != nil {
-		logger.FatalIf(err, "Unable to validate passed arguments in %s:%s",
-			config.EnvArgs, os.Getenv(config.EnvArgs))
-	}
+	v := env.Get(config.EnvArgs, "")
 	if v == "" {
-		v, _, _, err = env.LookupEnv(config.EnvVolumes)
-		if err != nil {
-			logger.FatalIf(err, "Unable to validate passed arguments in %s:%s",
-				config.EnvVolumes, os.Getenv(config.EnvVolumes))
-		}
+		v = env.Get(config.EnvVolumes, "")
 	}
 	if v == "" {
 		// Fall back to older environment value MINIO_ENDPOINTS
-		v, _, _, err = env.LookupEnv(config.EnvEndpoints)
-		if err != nil {
-			logger.FatalIf(err, "Unable to validate passed arguments in %s:%s",
-				config.EnvEndpoints, os.Getenv(config.EnvEndpoints))
-		}
+		v = env.Get(config.EnvEndpoints, "")
 	}
 	if v == "" {
 		if !ctx.Args().Present() || ctx.Args().First() == "help" {
@@ -285,19 +261,6 @@ func configCommonToSrvCtx(cf config.ServerConfigCommon, ctxt *serverCtxt) {
 		ctxt.certsDirSet = true
 	}
 
-	if cf.Options.FTP.Address != "" {
-		ctxt.FTP = append(ctxt.FTP, fmt.Sprintf("address=%s", cf.Options.FTP.Address))
-	}
-	if cf.Options.FTP.PassivePortRange != "" {
-		ctxt.FTP = append(ctxt.FTP, fmt.Sprintf("passive-port-range=%s", cf.Options.FTP.PassivePortRange))
-	}
-
-	if cf.Options.SFTP.Address != "" {
-		ctxt.SFTP = append(ctxt.SFTP, fmt.Sprintf("address=%s", cf.Options.SFTP.Address))
-	}
-	if cf.Options.SFTP.SSHPrivateKey != "" {
-		ctxt.SFTP = append(ctxt.SFTP, fmt.Sprintf("ssh-private-key=%s", cf.Options.SFTP.SSHPrivateKey))
-	}
 }
 
 func mergeServerCtxtFromConfigFile(configFile string, ctxt *serverCtxt) error {
@@ -390,9 +353,6 @@ func serverHandleCmdArgs(ctxt serverCtxt) {
 	for _, publicCrt := range globalPublicCerts {
 		globalRootCAs.AddCert(publicCrt)
 	}
-
-	// Register root CAs for remote ENVs
-	env.RegisterGlobalCAs(globalRootCAs)
 
 	globalEndpoints, setupType, err = createServerEndpoints(globalMinioAddr, ctxt.Layout.pools, ctxt.Layout.legacy)
 	logger.FatalIf(err, "Invalid command line arguments")
@@ -496,7 +456,7 @@ func initAllSubsystems(ctx context.Context) {
 	// Create new bucket replication subsystem
 	globalBucketTargetSys = NewBucketTargetSys(GlobalContext)
 
-	// Create new ILM tier configuration subsystem
+	// Tiering has been removed; stub TierConfigMgr
 	globalTierConfigMgr = NewTierConfigMgr()
 
 	globalTransitionState = newTransitionState(GlobalContext)
@@ -1003,7 +963,7 @@ func serverMain(ctx *cli.Context) {
 	// Initialize users credentials and policies in background right after config has initialized.
 	go func() {
 		bootstrapTrace("globalIAMSys.Init", func() {
-			globalIAMSys.Init(GlobalContext, newObject, globalEtcdClient, globalRefreshIAMInterval)
+			globalIAMSys.Init(GlobalContext, newObject, globalRefreshIAMInterval)
 		})
 
 		// Initialize Console UI
@@ -1022,19 +982,6 @@ func serverMain(ctx *cli.Context) {
 			})
 		}
 
-		// if we see FTP args, start FTP if possible
-		if len(globalServerCtxt.FTP) > 0 {
-			bootstrapTrace("go startFTPServer", func() {
-				go startFTPServer(globalServerCtxt.FTP)
-			})
-		}
-
-		// If we see SFTP args, start SFTP if possible
-		if len(globalServerCtxt.SFTP) > 0 {
-			bootstrapTrace("go startSFTPServer", func() {
-				go startSFTPServer(globalServerCtxt.SFTP)
-			})
-		}
 	}()
 
 	go func() {
@@ -1064,18 +1011,7 @@ func serverMain(ctx *cli.Context) {
 			initBackgroundExpiry(GlobalContext, newObject)
 		})
 
-		bootstrapTrace("globalTransitionState.Init", func() {
-			globalTransitionState.Init(newObject)
-		})
-
-		go func() {
-			// Initialize transition tier configuration manager
-			bootstrapTrace("globalTierConfigMgr.Init", func() {
-				if err := globalTierConfigMgr.Init(GlobalContext, newObject); err != nil {
-					bootLogIf(GlobalContext, err)
-				}
-			})
-		}()
+		// Tiering has been removed; no transition state or tier config init needed.
 
 		// Initialize bucket notification system.
 		bootstrapTrace("initBucketTargets", func() {
@@ -1119,23 +1055,13 @@ func serverMain(ctx *cli.Context) {
 			globalSiteReplicationSys.Init(GlobalContext, newObject)
 		})
 
-		// Populate existing buckets to the etcd backend
+		// Populate existing buckets to the DNS backend
 		if globalDNSConfig != nil {
 			// Background this operation.
 			bootstrapTrace("go initFederatorBackend", func() {
 				go initFederatorBackend(buckets, newObject)
 			})
 		}
-
-		// Initialize batch job pool.
-		bootstrapTrace("newBatchJobPool", func() {
-			globalBatchJobPool = newBatchJobPool(GlobalContext, newObject, 100)
-			globalBatchJobsMetrics = batchJobMetrics{
-				metrics: make(map[string]*batchJobInfo),
-			}
-			go globalBatchJobsMetrics.init(GlobalContext, newObject)
-			go globalBatchJobsMetrics.purgeJobMetrics()
-		})
 
 		// Prints the formatted startup message, if err is not nil then it prints additional information as well.
 		printStartupMessage(getAPIEndpoints(), err)

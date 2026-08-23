@@ -719,11 +719,6 @@ func isErrReadQuorum(err error) bool {
 	return errors.As(err, &rquorum)
 }
 
-// isErrWriteQuorum check if the error type is InsufficientWriteQuorum
-func isErrWriteQuorum(err error) bool {
-	var rquorum InsufficientWriteQuorum
-	return errors.As(err, &rquorum)
-}
 
 // isErrObjectNotFound - Check if error type is ObjectNotFound.
 func isErrObjectNotFound(err error) bool {
@@ -745,12 +740,6 @@ func isErrVersionNotFound(err error) bool {
 	return errors.As(err, &versionNotFound)
 }
 
-// isErrSignatureDoesNotMatch - Check if error type is SignatureDoesNotMatch.
-func isErrSignatureDoesNotMatch(err error) bool {
-	var signatureDoesNotMatch SignatureDoesNotMatch
-	return errors.As(err, &signatureDoesNotMatch)
-}
-
 // PreConditionFailed - Check if copy precondition failed
 type PreConditionFailed struct{}
 
@@ -761,12 +750,6 @@ func (e PreConditionFailed) Error() string {
 func isErrPreconditionFailed(err error) bool {
 	_, ok := err.(PreConditionFailed)
 	return ok
-}
-
-// isErrMethodNotAllowed - Check if error type is MethodNotAllowed.
-func isErrMethodNotAllowed(err error) bool {
-	var methodNotAllowed MethodNotAllowed
-	return errors.As(err, &methodNotAllowed)
 }
 
 func isErrInvalidRange(err error) bool {
@@ -784,11 +767,6 @@ func (e ReplicationPermissionCheck) Error() string {
 	return "Replication permission validation requests cannot be completed"
 }
 
-func isReplicationPermissionCheck(err error) bool {
-	_, ok := err.(ReplicationPermissionCheck)
-	return ok
-}
-
 // DataMovementOverwriteErr - captures the error when a data movement activity
 // like rebalance incorrectly tries to overwrite an object.
 type DataMovementOverwriteErr GenericError
@@ -801,7 +779,4 @@ func (de DataMovementOverwriteErr) Error() string {
 	return fmt.Sprintf("invalid data movement operation, source and destination pool are the same for %s", objInfoStr)
 }
 
-func isDataMovementOverWriteErr(err error) bool {
-	var de DataMovementOverwriteErr
-	return errors.As(err, &de)
-}
+

@@ -22,9 +22,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"maps"
 	"math/rand"
 	"path"
 	"sort"
@@ -39,21 +37,16 @@ import (
 	"github.com/minio/minio/internal/auth"
 	"github.com/minio/minio/internal/color"
 	"github.com/minio/minio/internal/config"
-	xldap "github.com/minio/minio/internal/config/identity/ldap"
-	"github.com/minio/minio/internal/config/identity/openid"
-	idplugin "github.com/minio/minio/internal/config/identity/plugin"
 	xtls "github.com/minio/minio/internal/config/identity/tls"
-	"github.com/minio/minio/internal/config/policy/opa"
-	polplugin "github.com/minio/minio/internal/config/policy/plugin"
-	xhttp "github.com/minio/minio/internal/http"
+	"github.com/minio/minio/internal/env"
 	"github.com/minio/minio/internal/jwt"
 	"github.com/minio/minio/internal/logger"
-	"github.com/minio/pkg/v3/env"
-	"github.com/minio/pkg/v3/ldap"
 	"github.com/minio/pkg/v3/policy"
-	etcd "go.etcd.io/etcd/client/v3"
 	"golang.org/x/sync/singleflight"
 )
+
+// defaultContextTimeout is the default timeout for IAM store operations.
+var defaultContextTimeout = 30 * time.Second
 
 // UsersSysType - defines the type of users and groups system that is
 // active on the server.
@@ -63,10 +56,6 @@ type UsersSysType string
 const (
 	// This mode uses the internal users system in MinIO.
 	MinIOUsersSysType UsersSysType = "MinIOUsersSys"
-
-	// This mode uses users and groups from a configured LDAP
-	// server.
-	LDAPUsersSysType UsersSysType = "LDAPUsersSys"
 )
 
 const (
@@ -96,9 +85,7 @@ type IAMSys struct {
 
 	iamRefreshInterval time.Duration
 
-	LDAPConfig   xldap.Config  // only valid if usersSysType is LDAPUsers
-	OpenIDConfig openid.Config // only valid if OpenID is configured
-	STSTLSConfig xtls.Config   // only valid if STS TLS is configured
+	STSTLSConfig xtls.Config // only valid if STS TLS is configured
 
 	usersSysType UsersSysType
 
@@ -172,27 +159,19 @@ func (sys *IAMSys) LoadServiceAccount(ctx context.Context, accessKey string) err
 }
 
 // initStore initializes IAM stores
-func (sys *IAMSys) initStore(objAPI ObjectLayer, etcdClient *etcd.Client) {
-	if sys.LDAPConfig.Enabled() {
-		sys.SetUsersSysType(LDAPUsersSysType)
+func (sys *IAMSys) initStore(objAPI ObjectLayer) {
+	var (
+		group  *singleflight.Group
+		policy *singleflight.Group
+	)
+	if env.Get("_MINIO_IAM_SINGLE_FLIGHT", config.EnableOn) == config.EnableOn {
+		group = &singleflight.Group{}
+		policy = &singleflight.Group{}
 	}
-
-	if etcdClient == nil {
-		var (
-			group  *singleflight.Group
-			policy *singleflight.Group
-		)
-		if env.Get("_MINIO_IAM_SINGLE_FLIGHT", config.EnableOn) == config.EnableOn {
-			group = &singleflight.Group{}
-			policy = &singleflight.Group{}
-		}
-		sys.store = &IAMStoreSys{
-			IAMStorageAPI: newIAMObjectStore(objAPI, sys.usersSysType),
-			group:         group,
-			policy:        policy,
-		}
-	} else {
-		sys.store = &IAMStoreSys{IAMStorageAPI: newIAMEtcdStore(etcdClient, sys.usersSysType)}
+	sys.store = &IAMStoreSys{
+		IAMStorageAPI: newIAMObjectStore(objAPI, sys.usersSysType),
+		group:         group,
+		policy:        policy,
 	}
 }
 
@@ -243,7 +222,7 @@ func (sys *IAMSys) Load(ctx context.Context, firstTime bool) error {
 }
 
 // Init - initializes config system by reading entries from config/iam
-func (sys *IAMSys) Init(ctx context.Context, objAPI ObjectLayer, etcdClient *etcd.Client, iamRefreshInterval time.Duration) {
+func (sys *IAMSys) Init(ctx context.Context, objAPI ObjectLayer, iamRefreshInterval time.Duration) {
 	bootstrapTraceMsg("IAM initialization started")
 	globalServerConfigMu.RLock()
 	s := globalServerConfig
@@ -254,13 +233,6 @@ func (sys *IAMSys) Init(ctx context.Context, objAPI ObjectLayer, etcdClient *etc
 	sys.Unlock()
 
 	r := rand.New(rand.NewSource(time.Now().UnixNano()))
-
-	var (
-		openidInit bool
-		ldapInit   bool
-		authNInit  bool
-		authZInit  bool
-	)
 
 	stsTLSConfig, err := xtls.Lookup(s[config.IdentityTLSSubSys][config.Default])
 	if err != nil {
@@ -274,107 +246,13 @@ func (sys *IAMSys) Init(ctx context.Context, objAPI ObjectLayer, etcdClient *etc
 		sys.Unlock()
 	}
 
-	for {
-		if !openidInit {
-			openidConfig, err := openid.LookupConfig(s,
-				xhttp.WithUserAgent(NewHTTPTransport(), func() string {
-					return getUserAgent(getMinioMode())
-				}), xhttp.DrainBody, globalSite.Region())
-			if err != nil {
-				iamLogIf(ctx, fmt.Errorf("Unable to initialize OpenID: %w", err), logger.WarningKind)
-			} else {
-				openidInit = true
-				sys.Lock()
-				sys.OpenIDConfig = openidConfig
-				sys.Unlock()
-			}
-		}
-
-		if !ldapInit {
-			// Initialize if LDAP is enabled
-			ldapConfig, err := xldap.Lookup(s, globalRootCAs)
-			if err != nil {
-				iamLogIf(ctx, fmt.Errorf("Unable to load LDAP configuration (LDAP configuration will be disabled!): %w", err), logger.WarningKind)
-			} else {
-				ldapInit = true
-				sys.Lock()
-				sys.LDAPConfig = ldapConfig
-				sys.Unlock()
-			}
-		}
-
-		if !authNInit {
-			authNPluginCfg, err := idplugin.LookupConfig(s[config.IdentityPluginSubSys][config.Default],
-				NewHTTPTransport(), xhttp.DrainBody, globalSite.Region())
-			if err != nil {
-				iamLogIf(ctx, fmt.Errorf("Unable to initialize AuthNPlugin: %w", err), logger.WarningKind)
-			} else {
-				authNInit = true
-				setGlobalAuthNPlugin(idplugin.New(GlobalContext, authNPluginCfg))
-			}
-		}
-
-		if !authZInit {
-			authZPluginCfg, err := polplugin.LookupConfig(s, GetDefaultConnSettings(), xhttp.DrainBody)
-			if err != nil {
-				iamLogIf(ctx, fmt.Errorf("Unable to initialize AuthZPlugin: %w", err), logger.WarningKind)
-			} else {
-				authZInit = true
-			}
-			if authZPluginCfg.URL == nil {
-				opaCfg, err := opa.LookupConfig(s[config.PolicyOPASubSys][config.Default],
-					NewHTTPTransport(), xhttp.DrainBody)
-				if err != nil {
-					iamLogIf(ctx, fmt.Errorf("Unable to initialize AuthZPlugin from legacy OPA config: %w", err))
-				} else {
-					authZPluginCfg.URL = opaCfg.URL
-					authZPluginCfg.AuthToken = opaCfg.AuthToken
-					authZPluginCfg.Transport = opaCfg.Transport
-					authZPluginCfg.CloseRespFn = opaCfg.CloseRespFn
-					authZInit = true
-				}
-			}
-			if authZInit {
-				setGlobalAuthZPlugin(polplugin.New(authZPluginCfg))
-			}
-		}
-
-		if !openidInit || !ldapInit || !authNInit || !authZInit {
-			retryInterval := time.Duration(r.Float64() * float64(3*time.Second))
-			if !openidInit {
-				logger.Info("Waiting for OpenID to be initialized.. (retrying in %s)", retryInterval)
-			}
-			if !ldapInit {
-				logger.Info("Waiting for LDAP to be initialized.. (retrying in %s)", retryInterval)
-			}
-			if !authNInit {
-				logger.Info("Waiting for AuthN to be initialized.. (retrying in %s)", retryInterval)
-			}
-			if !authZInit {
-				logger.Info("Waiting for AuthZ to be initialized.. (retrying in %s)", retryInterval)
-			}
-			time.Sleep(retryInterval)
-			continue
-		}
-
-		break
-	}
-
 	// Initialize IAM store
 	sys.Lock()
 
-	sys.initStore(objAPI, etcdClient)
+	sys.initStore(objAPI)
 
 	// Initialize RoleARNs
 	sys.rolesMap = make(map[arn.ARN]string)
-
-	// From OpenID
-	maps.Copy(sys.rolesMap, sys.OpenIDConfig.GetRoleInfo())
-
-	// From AuthN plugin if enabled.
-	if authn := newGlobalAuthNPluginFn(); authn != nil {
-		maps.Copy(sys.rolesMap, authn.GetRoleInfo())
-	}
 
 	sys.printIAMRoles()
 	sys.Unlock()
@@ -483,15 +361,6 @@ func (sys *IAMSys) periodicRoutines(ctx context.Context, baseInterval time.Durat
 			// Run purge routines once in each hour.
 			if refreshStart.Hour() != lastPurgeHour {
 				lastPurgeHour = refreshStart.Hour()
-				// Poll and remove accounts for those users who were removed
-				// from LDAP/OpenID.
-				if sys.LDAPConfig.Enabled() {
-					sys.purgeExpiredCredentialsForLDAP(ctx)
-					sys.updateGroupMembershipsForLDAP(ctx)
-				}
-				if sys.OpenIDConfig.ProviderEnabled() {
-					sys.purgeExpiredCredentialsForExternalSSO(ctx)
-				}
 			}
 
 			timer.Reset(waitInterval())
@@ -832,33 +701,9 @@ func (sys *IAMSys) ListUsers(ctx context.Context) (map[string]madmin.UserInfo, e
 	}
 }
 
-// ListLDAPUsers - list LDAP users which has
+// ListLDAPUsers - LDAP support has been removed. Always returns an error.
 func (sys *IAMSys) ListLDAPUsers(ctx context.Context) (map[string]madmin.UserInfo, error) {
-	if !sys.Initialized() {
-		return nil, errServerNotInitialized
-	}
-
-	if sys.usersSysType != LDAPUsersSysType {
-		return nil, errIAMActionNotAllowed
-	}
-
-	select {
-	case <-sys.configLoaded:
-		stsMap, err := sys.store.GetAllSTSUserMappings(sys.LDAPConfig.IsLDAPUserDN)
-		if err != nil {
-			return nil, err
-		}
-		ldapUsers := make(map[string]madmin.UserInfo, len(stsMap))
-		for user, policy := range stsMap {
-			ldapUsers[user] = madmin.UserInfo{
-				PolicyName: policy,
-				Status:     statusEnabled,
-			}
-		}
-		return ldapUsers, nil
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
+	return nil, errIAMActionNotAllowed
 }
 
 type cleanEntitiesQuery struct {
@@ -867,70 +712,28 @@ type cleanEntitiesQuery struct {
 	Policies set.StringSet
 }
 
-// createCleanEntitiesQuery - maps users to their groups and normalizes user or group DNs if ldap.
-func (sys *IAMSys) createCleanEntitiesQuery(q madmin.PolicyEntitiesQuery, ldap bool) cleanEntitiesQuery {
+// createCleanEntitiesQuery - maps users to their groups.
+func (sys *IAMSys) createCleanEntitiesQuery(q madmin.PolicyEntitiesQuery) cleanEntitiesQuery {
 	cleanQ := cleanEntitiesQuery{
 		Users:    make(map[string]set.StringSet),
 		Groups:   set.CreateStringSet(q.Groups...),
 		Policies: set.CreateStringSet(q.Policy...),
 	}
 
-	if ldap {
-		// Validate and normalize users, then fetch and normalize their groups
-		// Also include unvalidated users for backward compatibility.
-		for _, user := range q.Users {
-			lookupRes, actualGroups, _ := sys.LDAPConfig.GetValidatedDNWithGroups(user)
-			if lookupRes != nil {
-				groupSet := set.CreateStringSet(actualGroups...)
-
-				// duplicates can be overwritten, fetched groups should be identical.
-				cleanQ.Users[lookupRes.NormDN] = groupSet
-			}
-			// Search for non-normalized DN as well for backward compatibility.
-			if _, ok := cleanQ.Users[user]; !ok {
-				cleanQ.Users[user] = nil
-			}
+	for _, user := range q.Users {
+		info, err := sys.store.GetUserInfo(user)
+		var groupSet set.StringSet
+		if err == nil {
+			groupSet = set.CreateStringSet(info.MemberOf...)
 		}
-
-		// Validate and normalize groups.
-		for _, group := range q.Groups {
-			lookupRes, underDN, _ := sys.LDAPConfig.GetValidatedGroupDN(nil, group)
-			if lookupRes != nil && underDN {
-				cleanQ.Groups.Add(lookupRes.NormDN)
-			}
-		}
-	} else {
-		for _, user := range q.Users {
-			info, err := sys.store.GetUserInfo(user)
-			var groupSet set.StringSet
-			if err == nil {
-				groupSet = set.CreateStringSet(info.MemberOf...)
-			}
-			cleanQ.Users[user] = groupSet
-		}
+		cleanQ.Users[user] = groupSet
 	}
 	return cleanQ
 }
 
-// QueryLDAPPolicyEntities - queries policy associations for LDAP users/groups/policies.
+// QueryLDAPPolicyEntities - LDAP support has been removed. Always returns an error.
 func (sys *IAMSys) QueryLDAPPolicyEntities(ctx context.Context, q madmin.PolicyEntitiesQuery) (*madmin.PolicyEntitiesResult, error) {
-	if !sys.Initialized() {
-		return nil, errServerNotInitialized
-	}
-
-	if !sys.LDAPConfig.Enabled() {
-		return nil, errIAMActionNotAllowed
-	}
-
-	select {
-	case <-sys.configLoaded:
-		cleanQuery := sys.createCleanEntitiesQuery(q, true)
-		pe := sys.store.ListPolicyMappings(cleanQuery, sys.LDAPConfig.IsLDAPUserDN, sys.LDAPConfig.IsLDAPGroupDN, sys.LDAPConfig.DecodeDN)
-		pe.Timestamp = UTCNow()
-		return &pe, nil
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
+	return nil, errIAMActionNotAllowed
 }
 
 // IsTempUser - returns if given key is a temporary user and parent user.
@@ -999,17 +802,8 @@ func (sys *IAMSys) QueryPolicyEntities(ctx context.Context, q madmin.PolicyEntit
 
 	select {
 	case <-sys.configLoaded:
-		cleanQuery := sys.createCleanEntitiesQuery(q, false)
-		var userPredicate, groupPredicate func(string) bool
-		if sys.LDAPConfig.Enabled() {
-			userPredicate = func(s string) bool {
-				return !sys.LDAPConfig.IsLDAPUserDN(s)
-			}
-			groupPredicate = func(s string) bool {
-				return !sys.LDAPConfig.IsLDAPGroupDN(s)
-			}
-		}
-		pe := sys.store.ListPolicyMappings(cleanQuery, userPredicate, groupPredicate, nil)
+		cleanQuery := sys.createCleanEntitiesQuery(q)
+		pe := sys.store.ListPolicyMappings(cleanQuery, nil, nil, nil)
 		pe.Timestamp = UTCNow()
 		return &pe, nil
 	case <-ctx.Done():
@@ -1439,404 +1233,17 @@ func (sys *IAMSys) SetUserSecretKey(ctx context.Context, accessKey string, secre
 	return sys.store.UpdateUserSecretKey(ctx, accessKey, secretKey)
 }
 
-// purgeExpiredCredentialsForExternalSSO - validates if local credentials are still valid
-// by checking remote IDP if the relevant users are still active and present.
-func (sys *IAMSys) purgeExpiredCredentialsForExternalSSO(ctx context.Context) {
-	parentUsersMap := sys.store.GetAllParentUsers()
-	var expiredUsers []string
-	for parentUser, puInfo := range parentUsersMap {
-		// There are multiple role ARNs for parent user only when there
-		// are multiple openid provider configurations with the same ID
-		// provider. We lookup the provider associated with some one of
-		// the roleARNs to check if the user still exists. If they don't
-		// we can safely remove credentials for this parent user
-		// associated with any of the provider configurations.
-		//
-		// If there is no roleARN mapped to the user, the user may be
-		// coming from a policy claim based openid provider.
-		roleArns := puInfo.roleArns.ToSlice()
-		var roleArn string
-		if len(roleArns) == 0 {
-			iamLogIf(GlobalContext,
-				fmt.Errorf("parentUser: %s had no roleArns mapped!", parentUser))
-			continue
-		}
-		roleArn = roleArns[0]
-		u, err := sys.OpenIDConfig.LookupUser(roleArn, puInfo.subClaimValue)
-		if err != nil {
-			iamLogIf(GlobalContext, err)
-			continue
-		}
-		// If user is set to "disabled", we will remove them
-		// subsequently.
-		if !u.Enabled {
-			expiredUsers = append(expiredUsers, parentUser)
-		}
-	}
-
-	// We ignore any errors
-	_ = sys.store.DeleteUsers(ctx, expiredUsers)
-}
-
-// purgeExpiredCredentialsForLDAP - validates if local credentials are still
-// valid by checking LDAP server if the relevant users are still present.
-func (sys *IAMSys) purgeExpiredCredentialsForLDAP(ctx context.Context) {
-	parentUsers := sys.store.GetAllParentUsers()
-	var allDistNames []string
-	for parentUser, info := range parentUsers {
-		if !sys.LDAPConfig.IsLDAPUserDN(parentUser) {
-			continue
-		}
-
-		if info.subClaimValue != "" {
-			// we need to ask LDAP about the actual user DN not normalized DN.
-			allDistNames = append(allDistNames, info.subClaimValue)
-		} else {
-			allDistNames = append(allDistNames, parentUser)
-		}
-	}
-
-	expiredUsers, err := sys.LDAPConfig.GetNonEligibleUserDistNames(allDistNames)
-	if err != nil {
-		// Log and return on error - perhaps it'll work the next time.
-		iamLogIf(GlobalContext, err)
-		return
-	}
-
-	// We ignore any errors
-	_ = sys.store.DeleteUsers(ctx, expiredUsers)
-}
-
-// updateGroupMembershipsForLDAP - updates the list of groups associated with the credential.
-func (sys *IAMSys) updateGroupMembershipsForLDAP(ctx context.Context) {
-	// 1. Collect all LDAP users with active creds.
-	allCreds := sys.store.GetSTSAndServiceAccounts()
-	// List of unique LDAP (parent) user DNs that have active creds
-	var parentUserActualDNList []string
-	// Map of LDAP user (internal representation) to list of active credential objects
-	parentUserToCredsMap := make(map[string][]auth.Credentials)
-	// DN to ldap username mapping for each LDAP user
-	actualDNToLDAPUsernameMap := make(map[string]string)
-	// External (actual) LDAP DN to internal normalized representation
-	actualDNToParentUserMap := make(map[string]string)
-	for _, cred := range allCreds {
-		// Expired credentials don't need parent user updates.
-		if cred.IsExpired() {
-			continue
-		}
-
-		if !sys.LDAPConfig.IsLDAPUserDN(cred.ParentUser) {
-			continue
-		}
-
-		// Check if this is the first time we are
-		// encountering this LDAP user.
-		if _, ok := parentUserToCredsMap[cred.ParentUser]; !ok {
-			// Try to find the ldapUsername for this
-			// parentUser by extracting JWT claims
-			var (
-				jwtClaims *jwt.MapClaims
-				err       error
-			)
-
-			if cred.SessionToken == "" {
-				continue
-			}
-
-			if cred.IsServiceAccount() {
-				jwtClaims, err = auth.ExtractClaims(cred.SessionToken, cred.SecretKey)
-				if err != nil {
-					jwtClaims, err = auth.ExtractClaims(cred.SessionToken, globalActiveCred.SecretKey)
-				}
-			} else {
-				var secretKey string
-				secretKey, err = getTokenSigningKey()
-				if err != nil {
-					continue
-				}
-				jwtClaims, err = auth.ExtractClaims(cred.SessionToken, secretKey)
-			}
-			if err != nil {
-				// skip this cred - session token seems invalid
-				continue
-			}
-
-			ldapUsername, okUserN := jwtClaims.Lookup(ldapUserN)
-			ldapActualDN, okDN := jwtClaims.Lookup(ldapActualUser)
-			if !okUserN || !okDN {
-				// skip this cred - we dont have the
-				// username info needed
-				continue
-			}
-
-			// Collect each new cred.ParentUser into parentUsers
-			parentUserActualDNList = append(parentUserActualDNList, ldapActualDN)
-
-			// Update the ldapUsernameMap
-			actualDNToLDAPUsernameMap[ldapActualDN] = ldapUsername
-
-			// Update the actualDNToParentUserMap
-			actualDNToParentUserMap[ldapActualDN] = cred.ParentUser
-		}
-		parentUserToCredsMap[cred.ParentUser] = append(parentUserToCredsMap[cred.ParentUser], cred)
-	}
-
-	// 2. Query LDAP server for groups of the LDAP users collected.
-	updatedGroups, err := sys.LDAPConfig.LookupGroupMemberships(parentUserActualDNList, actualDNToLDAPUsernameMap)
-	if err != nil {
-		// Log and return on error - perhaps it'll work the next time.
-		iamLogIf(GlobalContext, err)
-		return
-	}
-
-	// 3. Update creds for those users whose groups are changed
-	for _, parentActualDN := range parentUserActualDNList {
-		currGroupsSet := updatedGroups[parentActualDN]
-		parentUser := actualDNToParentUserMap[parentActualDN]
-		currGroups := currGroupsSet.ToSlice()
-		for _, cred := range parentUserToCredsMap[parentUser] {
-			gSet := set.CreateStringSet(cred.Groups...)
-			if gSet.Equals(currGroupsSet) {
-				// No change to groups memberships for this
-				// credential.
-				continue
-			}
-
-			// Expired credentials don't need group membership updates.
-			if cred.IsExpired() {
-				continue
-			}
-
-			cred.Groups = currGroups
-			if err := sys.store.UpdateUserIdentity(ctx, cred); err != nil {
-				// Log and continue error - perhaps it'll work the next time.
-				iamLogIf(GlobalContext, err)
-			}
-		}
-	}
-}
-
-// NormalizeLDAPAccessKeypairs - normalize the access key pairs (service
-// accounts) for LDAP users. This normalizes the parent user and the group names
-// whenever the parent user parses validly as a DN.
+// NormalizeLDAPAccessKeypairs - LDAP support has been removed. Returns an error.
 func (sys *IAMSys) NormalizeLDAPAccessKeypairs(ctx context.Context, accessKeyMap map[string]madmin.SRSvcAccCreate,
 ) (skippedAccessKeys []string, err error) {
-	conn, err := sys.LDAPConfig.LDAP.Connect()
-	if err != nil {
-		return skippedAccessKeys, err
-	}
-	defer conn.Close()
-
-	// Bind to the lookup user account
-	if err = sys.LDAPConfig.LDAP.LookupBind(conn); err != nil {
-		return skippedAccessKeys, err
-	}
-
-	var collectedErrors []error
-	updatedKeysMap := make(map[string]madmin.SRSvcAccCreate)
-	for ak, createReq := range accessKeyMap {
-		parent := createReq.Parent
-		groups := createReq.Groups
-
-		_, err := ldap.NormalizeDN(parent)
-		if err != nil {
-			// not a valid DN, ignore.
-			continue
-		}
-
-		hasDiff := false
-
-		// For the parent value, we require that the parent exists in the LDAP
-		// server and is under a configured base DN.
-		validatedParent, isUnderBaseDN, err := sys.LDAPConfig.GetValidatedUserDN(conn, parent)
-		if err != nil {
-			collectedErrors = append(collectedErrors, fmt.Errorf("could not validate parent exists in LDAP directory: %w", err))
-			continue
-		}
-		if validatedParent == nil || !isUnderBaseDN {
-			skippedAccessKeys = append(skippedAccessKeys, ak)
-			continue
-		}
-
-		if validatedParent.NormDN != parent {
-			hasDiff = true
-		}
-
-		var normalizedGroups []string
-		for _, group := range groups {
-			// For a group, we store the normalized DN even if it not under a
-			// configured base DN.
-			validatedGroup, _, err := sys.LDAPConfig.GetValidatedGroupDN(conn, group)
-			if err != nil {
-				collectedErrors = append(collectedErrors, fmt.Errorf("could not validate group exists in LDAP directory: %w", err))
-				continue
-			}
-			if validatedGroup == nil {
-				// DN group was not found in the LDAP directory for access-key
-				continue
-			}
-
-			if validatedGroup.NormDN != group {
-				hasDiff = true
-			}
-			normalizedGroups = append(normalizedGroups, validatedGroup.NormDN)
-		}
-
-		if hasDiff {
-			updatedCreateReq := createReq
-			updatedCreateReq.Parent = validatedParent.NormDN
-			updatedCreateReq.Groups = normalizedGroups
-
-			updatedKeysMap[ak] = updatedCreateReq
-		}
-	}
-
-	// if there are any errors, return a collected error.
-	if len(collectedErrors) > 0 {
-		return skippedAccessKeys, fmt.Errorf("errors validating LDAP DN: %w", errors.Join(collectedErrors...))
-	}
-
-	// Replace the map values with the updated ones
-	maps.Copy(accessKeyMap, updatedKeysMap)
-
-	return skippedAccessKeys, nil
+	return nil, errIAMActionNotAllowed
 }
 
-func (sys *IAMSys) getStoredLDAPPolicyMappingKeys(ctx context.Context, isGroup bool) set.StringSet {
-	entityKeysInStorage := set.NewStringSet()
-	cache := sys.store.rlock()
-	defer sys.store.runlock()
-	cachedPolicyMap := cache.iamSTSPolicyMap
-	if isGroup {
-		cachedPolicyMap = cache.iamGroupPolicyMap
-	}
-	cachedPolicyMap.Range(func(k string, v MappedPolicy) bool {
-		entityKeysInStorage.Add(k)
-		return true
-	})
-
-	return entityKeysInStorage
-}
-
-// NormalizeLDAPMappingImport - validates the LDAP policy mappings. Keys in the
-// given map may not correspond to LDAP DNs - these keys are ignored.
-//
-// For validated mappings, it updates the key in the given map to be in
-// normalized form.
+// NormalizeLDAPMappingImport - LDAP support has been removed. Returns an error.
 func (sys *IAMSys) NormalizeLDAPMappingImport(ctx context.Context, isGroup bool,
 	policyMap map[string]MappedPolicy,
 ) ([]string, error) {
-	conn, err := sys.LDAPConfig.LDAP.Connect()
-	if err != nil {
-		return []string{}, err
-	}
-	defer conn.Close()
-
-	// Bind to the lookup user account
-	if err = sys.LDAPConfig.LDAP.LookupBind(conn); err != nil {
-		return []string{}, err
-	}
-
-	// We map keys that correspond to LDAP DNs and validate that they exist in
-	// the LDAP server.
-	dnValidator := sys.LDAPConfig.GetValidatedUserDN
-	if isGroup {
-		dnValidator = sys.LDAPConfig.GetValidatedGroupDN
-	}
-
-	// map of normalized DN keys to original keys.
-	normalizedDNKeysMap := make(map[string][]string)
-	var collectedErrors []error
-	var skipped []string
-	for k := range policyMap {
-		_, err := ldap.NormalizeDN(k)
-		if err != nil {
-			// not a valid DN, ignore.
-			continue
-		}
-		validatedDN, underBaseDN, err := dnValidator(conn, k)
-		if err != nil {
-			collectedErrors = append(collectedErrors, fmt.Errorf("could not validate `%s` exists in LDAP directory: %w", k, err))
-			continue
-		}
-		if validatedDN == nil || !underBaseDN {
-			skipped = append(skipped, k)
-			continue
-		}
-
-		if validatedDN.NormDN != k {
-			normalizedDNKeysMap[validatedDN.NormDN] = append(normalizedDNKeysMap[validatedDN.NormDN], k)
-		}
-	}
-
-	// if there are any errors, return a collected error.
-	if len(collectedErrors) > 0 {
-		return []string{}, fmt.Errorf("errors validating LDAP DN: %w", errors.Join(collectedErrors...))
-	}
-
-	entityKeysInStorage := sys.getStoredLDAPPolicyMappingKeys(ctx, isGroup)
-
-	for normKey, origKeys := range normalizedDNKeysMap {
-		if len(origKeys) > 1 {
-			// If there are multiple DN keys that normalize to the same value,
-			// check if the policy mappings are equal, if they are we don't need
-			// to return an error.
-			policiesDiffer := false
-			firstMappedPolicies := policyMap[origKeys[0]].policySet()
-			for i := 1; i < len(origKeys); i++ {
-				otherMappedPolicies := policyMap[origKeys[i]].policySet()
-				if !firstMappedPolicies.Equals(otherMappedPolicies) {
-					policiesDiffer = true
-					break
-				}
-			}
-
-			if policiesDiffer {
-				return []string{}, fmt.Errorf("multiple DNs map to the same LDAP DN[%s]: %v; please remove DNs that are not needed",
-					normKey, origKeys)
-			}
-
-			if len(origKeys[1:]) > 0 {
-				// Log that extra DN mappings will not be imported.
-				iamLogEvent(ctx, "import-ldap-normalize: extraneous DN mappings found for LDAP DN[%s]: %v will not be imported", origKeys[0], origKeys[1:])
-			}
-
-			// Policies mapped to the DN's are the same, so we remove the extra
-			// ones from the map.
-			for i := 1; i < len(origKeys); i++ {
-				delete(policyMap, origKeys[i])
-
-				// Remove the mapping from storage by setting the policy to "".
-				if entityKeysInStorage.Contains(origKeys[i]) {
-					// Ignore any deletion error.
-					_, delErr := sys.PolicyDBSet(ctx, origKeys[i], "", stsUser, isGroup)
-					if delErr != nil {
-						logErr := fmt.Errorf("failed to delete extraneous LDAP DN mapping for `%s`: %w", origKeys[i], delErr)
-						iamLogIf(ctx, logErr)
-					}
-				}
-			}
-		}
-
-		// Replacing origKeys[0] with normKey in the policyMap
-
-		// len(origKeys) is always > 0, so here len(origKeys) == 1
-		mappingValue := policyMap[origKeys[0]]
-		delete(policyMap, origKeys[0])
-		policyMap[normKey] = mappingValue
-		iamLogEvent(ctx, "import-ldap-normalize: normalized LDAP DN mapping from `%s` to `%s`", origKeys[0], normKey)
-
-		// Remove the mapping from storage by setting the policy to "".
-		if entityKeysInStorage.Contains(origKeys[0]) {
-			// Ignore any deletion error.
-			_, delErr := sys.PolicyDBSet(ctx, origKeys[0], "", stsUser, isGroup)
-			if delErr != nil {
-				logErr := fmt.Errorf("failed to delete extraneous LDAP DN mapping for `%s`: %w", origKeys[0], delErr)
-				iamLogIf(ctx, logErr)
-			}
-		}
-	}
-	return skipped, nil
+	return nil, errIAMActionNotAllowed
 }
 
 // CheckKey validates the incoming accessKey
@@ -2080,100 +1487,11 @@ func (sys *IAMSys) PolicyDBUpdateBuiltin(ctx context.Context, isAttach bool,
 	return updatedAt, addedOrRemoved, effectivePolicies, err
 }
 
-// PolicyDBUpdateLDAP - adds or removes policies from a user or a group verified
-// to be in the LDAP directory.
+// PolicyDBUpdateLDAP - LDAP support has been removed. Always returns an error.
 func (sys *IAMSys) PolicyDBUpdateLDAP(ctx context.Context, isAttach bool,
 	r madmin.PolicyAssociationReq,
 ) (updatedAt time.Time, addedOrRemoved, effectivePolicies []string, err error) {
-	if !sys.Initialized() {
-		err = errServerNotInitialized
-		return updatedAt, addedOrRemoved, effectivePolicies, err
-	}
-
-	var dn string
-	var dnResult *ldap.DNSearchResult
-	var isGroup bool
-	if r.User != "" {
-		dnResult, err = sys.LDAPConfig.GetValidatedDNForUsername(r.User)
-		if err != nil {
-			iamLogIf(ctx, err)
-			return updatedAt, addedOrRemoved, effectivePolicies, err
-		}
-		if dnResult == nil {
-			// dn not found - still attempt to detach if provided user is a DN.
-			if !isAttach && sys.LDAPConfig.IsLDAPUserDN(r.User) {
-				dn = sys.LDAPConfig.QuickNormalizeDN(r.User)
-			} else {
-				err = errNoSuchUser
-				return updatedAt, addedOrRemoved, effectivePolicies, err
-			}
-		} else {
-			dn = dnResult.NormDN
-		}
-		isGroup = false
-	} else {
-		var underBaseDN bool
-		if dnResult, underBaseDN, err = sys.LDAPConfig.GetValidatedGroupDN(nil, r.Group); err != nil {
-			iamLogIf(ctx, err)
-			return updatedAt, addedOrRemoved, effectivePolicies, err
-		}
-		if dnResult == nil || !underBaseDN {
-			if !isAttach {
-				dn = sys.LDAPConfig.QuickNormalizeDN(r.Group)
-			} else {
-				err = errNoSuchGroup
-				return updatedAt, addedOrRemoved, effectivePolicies, err
-			}
-		} else {
-			// We use the group DN returned by the LDAP server (this may not
-			// equal the input group name, but we assume it is canonical).
-			dn = dnResult.NormDN
-		}
-		isGroup = true
-	}
-
-	// Backward compatibility in detaching non-normalized DNs.
-	if !isAttach {
-		var oldDN string
-		if isGroup {
-			oldDN = r.Group
-		} else {
-			oldDN = r.User
-		}
-		if oldDN != dn {
-			sys.store.PolicyDBUpdate(ctx, oldDN, isGroup, stsUser, r.Policies, isAttach)
-		}
-	}
-
-	userType := stsUser
-	updatedAt, addedOrRemoved, effectivePolicies, err = sys.store.PolicyDBUpdate(
-		ctx, dn, isGroup, userType, r.Policies, isAttach)
-	if err != nil {
-		return updatedAt, addedOrRemoved, effectivePolicies, err
-	}
-
-	// Notify all other MinIO peers to reload policy
-	if !sys.HasWatcher() {
-		for _, nerr := range globalNotificationSys.LoadPolicyMapping(ctx, dn, userType, isGroup) {
-			if nerr.Err != nil {
-				logger.GetReqInfo(ctx).SetTags("peerAddress", nerr.Host.String())
-				iamLogIf(ctx, nerr.Err)
-			}
-		}
-	}
-
-	replLogIf(ctx, globalSiteReplicationSys.IAMChangeHook(ctx, madmin.SRIAMItem{
-		Type: madmin.SRIAMItemPolicyMapping,
-		PolicyMapping: &madmin.SRPolicyMapping{
-			UserOrGroup: dn,
-			UserType:    int(userType),
-			IsGroup:     isGroup,
-			Policy:      strings.Join(effectivePolicies, ","),
-		},
-		UpdatedAt: updatedAt,
-	}))
-
-	return updatedAt, addedOrRemoved, effectivePolicies, err
+	return updatedAt, nil, nil, errIAMActionNotAllowed
 }
 
 // PolicyDBGet - gets policy set on a user or group. If a list of groups is
@@ -2490,15 +1808,6 @@ func (sys *IAMSys) doesPolicyAllow(policy string, args policy.Args) bool {
 
 // IsAllowed - checks given policy args is allowed to continue the Rest API.
 func (sys *IAMSys) IsAllowed(args policy.Args) bool {
-	// If opa is configured, use OPA always.
-	if authz := newGlobalAuthZPluginFn(); authz != nil {
-		ok, err := authz.IsAllowed(args)
-		if err != nil {
-			authZLogIf(GlobalContext, err)
-		}
-		return ok
-	}
-
 	// Policies don't apply to the owner.
 	if args.IsOwner {
 		return true

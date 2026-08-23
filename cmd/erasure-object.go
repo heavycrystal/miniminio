@@ -31,21 +31,17 @@ import (
 	"slices"
 	"sort"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
 	"github.com/klauspost/readahead"
-	"github.com/minio/madmin-go/v3"
 	"github.com/minio/minio-go/v7/pkg/tags"
 	"github.com/minio/minio/internal/bucket/lifecycle"
 	"github.com/minio/minio/internal/bucket/object/lock"
 	"github.com/minio/minio/internal/bucket/replication"
 	"github.com/minio/minio/internal/config/storageclass"
 	"github.com/minio/minio/internal/crypto"
-	"github.com/minio/minio/internal/event"
 	"github.com/minio/minio/internal/grid"
-	"github.com/minio/minio/internal/hash"
 	xhttp "github.com/minio/minio/internal/http"
 	xioutil "github.com/minio/minio/internal/ioutil"
 	"github.com/minio/minio/internal/logger"
@@ -2347,253 +2343,17 @@ func (er erasureObjects) GetObjectTags(ctx context.Context, bucket, object strin
 }
 
 // TransitionObject - transition object content to target tier.
+// Tiering has been removed; this is a no-op stub.
 func (er erasureObjects) TransitionObject(ctx context.Context, bucket, object string, opts ObjectOptions) error {
-	tgtClient, err := globalTierConfigMgr.getDriver(ctx, opts.Transition.Tier)
-	if err != nil {
-		return err
-	}
-
-	if !opts.NoLock {
-		// Acquire write lock before starting to transition the object.
-		lk := er.NewNSLock(bucket, object)
-		lkctx, err := lk.GetLock(ctx, globalDeleteOperationTimeout)
-		if err != nil {
-			return err
-		}
-		ctx = lkctx.Context()
-		defer lk.Unlock(lkctx)
-	}
-
-	fi, metaArr, onlineDisks, err := er.getObjectFileInfo(ctx, bucket, object, opts, true)
-	if err != nil {
-		return toObjectErr(err, bucket, object)
-	}
-	if fi.Deleted {
-		if opts.VersionID == "" {
-			return toObjectErr(errFileNotFound, bucket, object)
-		}
-		// Make sure to return object info to provide extra information.
-		return toObjectErr(errMethodNotAllowed, bucket, object)
-	}
-	// verify that the object queued for transition is identical to that on disk.
-	if !opts.MTime.Equal(fi.ModTime) || !strings.EqualFold(opts.Transition.ETag, extractETag(fi.Metadata)) {
-		return toObjectErr(errFileNotFound, bucket, object)
-	}
-	// if object already transitioned, return
-	if fi.TransitionStatus == lifecycle.TransitionComplete {
-		return nil
-	}
-
-	if fi.XLV1 {
-		if _, err = er.HealObject(ctx, bucket, object, "", madmin.HealOpts{NoLock: true}); err != nil {
-			return err
-		}
-		// Fetch FileInfo again. HealObject migrates object the latest
-		// format. Among other things this changes fi.DataDir and
-		// possibly fi.Data (if data is inlined).
-		fi, metaArr, onlineDisks, err = er.getObjectFileInfo(ctx, bucket, object, opts, true)
-		if err != nil {
-			return toObjectErr(err, bucket, object)
-		}
-	}
-	traceFn := globalLifecycleSys.trace(fi.ToObjectInfo(bucket, object, opts.Versioned || opts.VersionSuspended))
-
-	destObj, err := genTransitionObjName(bucket)
-	if err != nil {
-		traceFn(ILMTransition, nil, err)
-		return err
-	}
-
-	pr, pw := xioutil.WaitPipe()
-	go func() {
-		err := er.getObjectWithFileInfo(ctx, bucket, object, 0, fi.Size, pw, fi, metaArr, onlineDisks)
-		pw.CloseWithError(err)
-	}()
-
-	var rv remoteVersionID
-	rv, err = tgtClient.PutWithMeta(ctx, destObj, pr, fi.Size, map[string]string{
-		"name": object, // preserve the original name of the object on the remote tier object metadata.
-		// this is just for future reverse lookup() purposes (applies only for new objects)
-		// does not apply retro-actively on already transitioned objects.
-	})
-	pr.CloseWithError(err)
-	if err != nil {
-		traceFn(ILMTransition, nil, err)
-		return err
-	}
-	fi.TransitionStatus = lifecycle.TransitionComplete
-	fi.TransitionedObjName = destObj
-	fi.TransitionTier = opts.Transition.Tier
-	fi.TransitionVersionID = string(rv)
-	eventName := event.ObjectTransitionComplete
-
-	storageDisks := er.getDisks()
-
-	if err = er.deleteObjectVersion(ctx, bucket, object, fi, false); err != nil {
-		eventName = event.ObjectTransitionFailed
-	}
-
-	for _, disk := range storageDisks {
-		if disk != nil && disk.IsOnline() {
-			continue
-		}
-		er.addPartial(bucket, object, opts.VersionID)
-		break
-	}
-
-	objInfo := fi.ToObjectInfo(bucket, object, opts.Versioned || opts.VersionSuspended)
-	sendEvent(eventArgs{
-		EventName:  eventName,
-		BucketName: bucket,
-		Object:     objInfo,
-		UserAgent:  "Internal: [ILM-Transition]",
-		Host:       globalLocalNodeName,
-	})
-	tags := opts.LifecycleAuditEvent.Tags()
-	auditLogLifecycle(ctx, objInfo, ILMTransition, tags, traceFn)
-	return err
+	return errors.New("tiering is not supported")
 }
 
-// RestoreTransitionedObject - restore transitioned object content locally on this cluster.
-// This is similar to PostObjectRestore from AWS GLACIER
-// storage class. When PostObjectRestore API is called, a temporary copy of the object
-// is restored locally to the bucket on source cluster until the restore expiry date.
-// The copy that was transitioned continues to reside in the transitioned tier.
+// RestoreTransitionedObject - tiering has been removed; this is a no-op stub.
 func (er erasureObjects) RestoreTransitionedObject(ctx context.Context, bucket, object string, opts ObjectOptions) error {
-	return er.restoreTransitionedObject(ctx, bucket, object, opts)
+	return errors.New("tiering is not supported")
 }
 
-// update restore status header in the metadata
-func (er erasureObjects) updateRestoreMetadata(ctx context.Context, bucket, object string, objInfo ObjectInfo, opts ObjectOptions) error {
-	oi := objInfo.Clone()
-	oi.metadataOnly = true // Perform only metadata updates.
-
-	// allow retry in the case of failure to restore
-	delete(oi.UserDefined, xhttp.AmzRestore)
-
-	if _, err := er.CopyObject(ctx, bucket, object, bucket, object, oi, ObjectOptions{
-		VersionID: oi.VersionID,
-	}, ObjectOptions{
-		VersionID: oi.VersionID,
-	}); err != nil {
-		storageLogIf(ctx, fmt.Errorf("Unable to update transition restore metadata for %s/%s(%s): %s", bucket, object, oi.VersionID, err))
-		return err
-	}
-	return nil
-}
-
-// restoreTransitionedObject for multipart object chunks the file stream from remote tier into the same number of parts
-// as in the xl.meta for this version and rehydrates the part.n into the fi.DataDir for this version as in the xl.meta
-func (er erasureObjects) restoreTransitionedObject(ctx context.Context, bucket string, object string, opts ObjectOptions) error {
-	setRestoreHeaderFn := func(oi ObjectInfo, rerr error) error {
-		if rerr == nil {
-			return nil // nothing to do; restore object was successful
-		}
-		er.updateRestoreMetadata(ctx, bucket, object, oi, opts)
-		return rerr
-	}
-	var oi ObjectInfo
-	// get the file info on disk for transitioned object
-	actualfi, _, _, err := er.getObjectFileInfo(ctx, bucket, object, opts, false)
-	if err != nil {
-		return setRestoreHeaderFn(oi, toObjectErr(err, bucket, object))
-	}
-
-	oi = actualfi.ToObjectInfo(bucket, object, opts.Versioned || opts.VersionSuspended)
-	ropts := putRestoreOpts(bucket, object, opts.Transition.RestoreRequest, oi)
-	if len(oi.Parts) == 1 {
-		var rs *HTTPRangeSpec
-		gr, err := getTransitionedObjectReader(ctx, bucket, object, rs, http.Header{}, oi, opts)
-		if err != nil {
-			return setRestoreHeaderFn(oi, toObjectErr(err, bucket, object))
-		}
-		defer gr.Close()
-		hashReader, err := hash.NewReader(ctx, gr, gr.ObjInfo.Size, "", "", gr.ObjInfo.Size)
-		if err != nil {
-			return setRestoreHeaderFn(oi, toObjectErr(err, bucket, object))
-		}
-		pReader := NewPutObjReader(hashReader)
-		_, err = er.PutObject(ctx, bucket, object, pReader, ropts)
-		return setRestoreHeaderFn(oi, toObjectErr(err, bucket, object))
-	}
-
-	res, err := er.NewMultipartUpload(ctx, bucket, object, ropts)
-	if err != nil {
-		return setRestoreHeaderFn(oi, err)
-	}
-
-	var uploadedParts []CompletePart
-	var rs *HTTPRangeSpec
-	// get reader from the warm backend - note that even in the case of encrypted objects, this stream is still encrypted.
-	gr, err := getTransitionedObjectReader(ctx, bucket, object, rs, http.Header{}, oi, opts)
-	if err != nil {
-		return setRestoreHeaderFn(oi, err)
-	}
-	defer gr.Close()
-
-	// rehydrate the parts back on disk as per the original xl.meta prior to transition
-	for _, partInfo := range oi.Parts {
-		hr, err := hash.NewReader(ctx, io.LimitReader(gr, partInfo.Size), partInfo.Size, "", "", partInfo.Size)
-		if err != nil {
-			return setRestoreHeaderFn(oi, err)
-		}
-		pInfo, err := er.PutObjectPart(ctx, bucket, object, res.UploadID, partInfo.Number, NewPutObjReader(hr), ObjectOptions{})
-		if err != nil {
-			return setRestoreHeaderFn(oi, err)
-		}
-		if pInfo.Size != partInfo.Size {
-			return setRestoreHeaderFn(oi, InvalidObjectState{Bucket: bucket, Object: object})
-		}
-		uploadedParts = append(uploadedParts, CompletePart{
-			PartNumber: pInfo.PartNumber,
-			ETag:       pInfo.ETag,
-		})
-	}
-	_, err = er.CompleteMultipartUpload(ctx, bucket, object, res.UploadID, uploadedParts, ObjectOptions{
-		MTime: oi.ModTime,
-	})
-	return setRestoreHeaderFn(oi, err)
-}
-
-// DecomTieredObject - moves tiered object to another pool during decommissioning.
+// DecomTieredObject - tiering has been removed; this is a no-op stub.
 func (er erasureObjects) DecomTieredObject(ctx context.Context, bucket, object string, fi FileInfo, opts ObjectOptions) error {
-	if opts.UserDefined == nil {
-		opts.UserDefined = make(map[string]string)
-	}
-	// overlay Erasure info for this set of disks
-	storageDisks := er.getDisks()
-	// Get parity and data drive count based on storage class metadata
-	parityDrives := globalStorageClass.GetParityForSC(opts.UserDefined[xhttp.AmzStorageClass])
-	if parityDrives < 0 {
-		parityDrives = er.defaultParityCount
-	}
-	dataDrives := len(storageDisks) - parityDrives
-
-	// we now know the number of blocks this object needs for data and parity.
-	// writeQuorum is dataBlocks + 1
-	writeQuorum := dataDrives
-	if dataDrives == parityDrives {
-		writeQuorum++
-	}
-
-	// Initialize parts metadata
-	partsMetadata := make([]FileInfo, len(storageDisks))
-
-	fi2 := newFileInfo(pathJoin(bucket, object), dataDrives, parityDrives)
-	fi.Erasure = fi2.Erasure
-	// Initialize erasure metadata.
-	for index := range partsMetadata {
-		partsMetadata[index] = fi
-		partsMetadata[index].Erasure.Index = index + 1
-	}
-
-	// Order disks according to erasure distribution
-	var onlineDisks []StorageAPI
-	onlineDisks, partsMetadata = shuffleDisksAndPartsMetadata(storageDisks, partsMetadata, fi)
-
-	if _, err := writeUniqueFileInfo(ctx, onlineDisks, "", bucket, object, partsMetadata, writeQuorum); err != nil {
-		return toObjectErr(err, bucket, object)
-	}
-
-	return nil
+	return errors.New("tiering is not supported")
 }

@@ -79,9 +79,6 @@ func collectLocalMetrics(types madmin.MetricType, opts collectMetricsOpts) (m ma
 		metrics := globalOSMetrics.report()
 		m.Aggregated.OS = &metrics
 	}
-	if types.Contains(madmin.MetricsBatchJobs) {
-		m.Aggregated.BatchJobs = globalBatchJobsMetrics.report(opts.jobID)
-	}
 	if types.Contains(madmin.MetricsSiteResync) {
 		m.Aggregated.SiteResync = globalSiteResyncMetrics.report(opts.depID)
 	}

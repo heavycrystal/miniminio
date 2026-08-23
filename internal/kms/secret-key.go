@@ -33,9 +33,16 @@ import (
 	"golang.org/x/crypto/chacha20"
 	"golang.org/x/crypto/chacha20poly1305"
 
-	"github.com/minio/kms-go/kms"
 	"github.com/minio/madmin-go/v3"
 	"github.com/minio/minio/internal/hash/sha256"
+)
+
+// secretKeyType identifies the algorithm used to seal a secret key.
+type secretKeyType uint
+
+const (
+	secretKeyTypeAES256  secretKeyType = iota // AES-256-GCM-HMAC-SHA-256
+	secretKeyTypeChaCha20                     // ChaCha20Poly1305
 )
 
 // ParseSecretKey parses s as <key-id>:<base64> and returns a
@@ -112,11 +119,10 @@ func (s secretKey) CreateKey(_ context.Context, req *CreateKeyRequest) error {
 	return ErrKeyExists
 }
 
-// GenerateKey decrypts req.Ciphertext. The key name req.Name must match the key
-// name of the secretKey.
+// GenerateKey generates a new data encryption key.
 //
 // The returned DEK is encrypted using AES-GCM and the ciphertext format is compatible
-// with KES and MinKMS.
+// with the legacy KES/MinKMS format.
 func (s secretKey) GenerateKey(_ context.Context, req *GenerateKeyRequest) (DEK, error) {
 	if req.Name != s.keyID {
 		return DEK{}, ErrKeyNotFound
@@ -163,8 +169,8 @@ func (s secretKey) GenerateKey(_ context.Context, req *GenerateKeyRequest) (DEK,
 // Decrypt decrypts req.Ciphertext. The key name req.Name must match the key
 // name of the secretKey.
 //
-// Decrypt supports decryption of binary-encoded ciphertexts, as produced by KES
-// and MinKMS, and legacy JSON formatted ciphertexts.
+// Decrypt supports decryption of binary-encoded ciphertexts and legacy JSON
+// formatted ciphertexts.
 func (s secretKey) Decrypt(_ context.Context, req *DecryptRequest) ([]byte, error) {
 	if req.Name != s.keyID {
 		return nil, ErrKeyNotFound
@@ -177,7 +183,7 @@ func (s secretKey) Decrypt(_ context.Context, req *DecryptRequest) ([]byte, erro
 
 	var aead cipher.AEAD
 	switch keyType {
-	case kms.AES256:
+	case secretKeyTypeAES256:
 		mac := hmac.New(sha256.New, s.key)
 		mac.Write(iv)
 		sealingKey := mac.Sum(nil)
@@ -190,7 +196,7 @@ func (s secretKey) Decrypt(_ context.Context, req *DecryptRequest) ([]byte, erro
 		if err != nil {
 			return nil, err
 		}
-	case kms.ChaCha20:
+	case secretKeyTypeChaCha20:
 		sealingKey, err := chacha20.HChaCha20(s.key, iv)
 		if err != nil {
 			return nil, err
@@ -224,9 +230,9 @@ func (s secretKey) MAC(_ context.Context, req *MACRequest) ([]byte, error) {
 // Previous implementations of the secretKey produced a structured
 // ciphertext. parseCiphertext converts all previously generated
 // formats into the expected format.
-func parseCiphertext(b []byte) ([]byte, kms.SecretKeyType) {
+func parseCiphertext(b []byte) ([]byte, secretKeyType) {
 	if len(b) == 0 {
-		return b, kms.AES256
+		return b, secretKeyTypeAES256
 	}
 
 	if b[0] == '{' && b[len(b)-1] == '}' { // JSON object
@@ -235,7 +241,7 @@ func parseCiphertext(b []byte) ([]byte, kms.SecretKeyType) {
 			// It may happen that a random ciphertext starts with '{' and ends with '}'.
 			// In such a case, parsing will fail but we must not return an error. Instead
 			// we return the ciphertext as it is.
-			return b, kms.AES256
+			return b, secretKeyTypeAES256
 		}
 
 		b = b[:0]
@@ -244,14 +250,14 @@ func parseCiphertext(b []byte) ([]byte, kms.SecretKeyType) {
 		b = append(b, c.Nonce...)
 		return b, c.Algorithm
 	}
-	return b, kms.AES256
+	return b, secretKeyTypeAES256
 }
 
 // ciphertext is a structure that contains the encrypted
 // bytes and all relevant information to decrypt these
 // bytes again with a cryptographic key.
 type ciphertext struct {
-	Algorithm kms.SecretKeyType
+	Algorithm secretKeyType
 	ID        string
 	IV        []byte
 	Nonce     []byte
@@ -298,9 +304,9 @@ func (c *ciphertext) UnmarshalJSON(text []byte) error {
 
 	switch value.Algorithm {
 	case AES256GCM:
-		c.Algorithm = kms.AES256
+		c.Algorithm = secretKeyTypeAES256
 	case CHACHA20POLY1305:
-		c.Algorithm = kms.ChaCha20
+		c.Algorithm = secretKeyTypeChaCha20
 	default:
 		c.Algorithm = 0
 	}

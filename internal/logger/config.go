@@ -19,19 +19,17 @@ package logger
 
 import (
 	"context"
-	"crypto/tls"
 	"errors"
 	"fmt"
 	"strconv"
 	"strings"
 	"time"
 
-	"github.com/minio/pkg/v3/env"
+	"github.com/minio/minio/internal/env"
 	xnet "github.com/minio/pkg/v3/net"
 
 	"github.com/minio/minio/internal/config"
 	"github.com/minio/minio/internal/logger/target/http"
-	"github.com/minio/minio/internal/logger/target/kafka"
 )
 
 // Console logger target
@@ -52,21 +50,6 @@ const (
 	RetryInterval = "retry_interval"
 	Proxy         = "proxy"
 	httpTimeout   = "http_timeout"
-
-	KafkaBrokers       = "brokers"
-	KafkaTopic         = "topic"
-	KafkaTLS           = "tls"
-	KafkaTLSSkipVerify = "tls_skip_verify"
-	KafkaTLSClientAuth = "tls_client_auth"
-	KafkaSASL          = "sasl"
-	KafkaSASLUsername  = "sasl_username"
-	KafkaSASLPassword  = "sasl_password"
-	KafkaSASLMechanism = "sasl_mechanism"
-	KafkaClientTLSCert = "client_tls_cert"
-	KafkaClientTLSKey  = "client_tls_key"
-	KafkaVersion       = "version"
-	KafkaQueueDir      = "queue_dir"
-	KafkaQueueSize     = "queue_size"
 
 	EnvLoggerWebhookEnable        = "MINIO_LOGGER_WEBHOOK_ENABLE"
 	EnvLoggerWebhookEndpoint      = "MINIO_LOGGER_WEBHOOK_ENDPOINT"
@@ -92,22 +75,6 @@ const (
 	EnvAuditWebhookMaxRetry      = "MINIO_AUDIT_WEBHOOK_MAX_RETRY"
 	EnvAuditWebhookRetryInterval = "MINIO_AUDIT_WEBHOOK_RETRY_INTERVAL"
 	EnvAuditWebhookHTTPTimeout   = "MINIO_AUDIT_WEBHOOK_HTTP_TIMEOUT"
-
-	EnvKafkaEnable        = "MINIO_AUDIT_KAFKA_ENABLE"
-	EnvKafkaBrokers       = "MINIO_AUDIT_KAFKA_BROKERS"
-	EnvKafkaTopic         = "MINIO_AUDIT_KAFKA_TOPIC"
-	EnvKafkaTLS           = "MINIO_AUDIT_KAFKA_TLS"
-	EnvKafkaTLSSkipVerify = "MINIO_AUDIT_KAFKA_TLS_SKIP_VERIFY"
-	EnvKafkaTLSClientAuth = "MINIO_AUDIT_KAFKA_TLS_CLIENT_AUTH"
-	EnvKafkaSASLEnable    = "MINIO_AUDIT_KAFKA_SASL"
-	EnvKafkaSASLUsername  = "MINIO_AUDIT_KAFKA_SASL_USERNAME"
-	EnvKafkaSASLPassword  = "MINIO_AUDIT_KAFKA_SASL_PASSWORD"
-	EnvKafkaSASLMechanism = "MINIO_AUDIT_KAFKA_SASL_MECHANISM"
-	EnvKafkaClientTLSCert = "MINIO_AUDIT_KAFKA_CLIENT_TLS_CERT"
-	EnvKafkaClientTLSKey  = "MINIO_AUDIT_KAFKA_CLIENT_TLS_KEY"
-	EnvKafkaVersion       = "MINIO_AUDIT_KAFKA_VERSION"
-	EnvKafkaQueueDir      = "MINIO_AUDIT_KAFKA_QUEUE_DIR"
-	EnvKafkaQueueSize     = "MINIO_AUDIT_KAFKA_QUEUE_SIZE"
 
 	loggerTargetNamePrefix = "logger-"
 	auditTargetNamePrefix  = "audit-"
@@ -217,77 +184,13 @@ var (
 			Value: "5s",
 		},
 	}
-
-	DefaultAuditKafkaKVS = config.KVS{
-		config.KV{
-			Key:   config.Enable,
-			Value: config.EnableOff,
-		},
-		config.KV{
-			Key:   KafkaTopic,
-			Value: "",
-		},
-		config.KV{
-			Key:   KafkaBrokers,
-			Value: "",
-		},
-		config.KV{
-			Key:   KafkaSASLUsername,
-			Value: "",
-		},
-		config.KV{
-			Key:   KafkaSASLPassword,
-			Value: "",
-		},
-		config.KV{
-			Key:   KafkaSASLMechanism,
-			Value: "plain",
-		},
-		config.KV{
-			Key:   KafkaClientTLSCert,
-			Value: "",
-		},
-		config.KV{
-			Key:   KafkaClientTLSKey,
-			Value: "",
-		},
-		config.KV{
-			Key:   KafkaTLSClientAuth,
-			Value: "0",
-		},
-		config.KV{
-			Key:   KafkaSASL,
-			Value: config.EnableOff,
-		},
-		config.KV{
-			Key:   KafkaTLS,
-			Value: config.EnableOff,
-		},
-		config.KV{
-			Key:   KafkaTLSSkipVerify,
-			Value: config.EnableOff,
-		},
-		config.KV{
-			Key:   KafkaVersion,
-			Value: "",
-		},
-		config.KV{
-			Key:   QueueSize,
-			Value: "100000",
-		},
-		config.KV{
-			Key:   QueueDir,
-			Value: "",
-		},
-	}
 )
 
 // Config console and http logger targets
 type Config struct {
-	Console      Console                 `json:"console"`
-	HTTP         map[string]http.Config  `json:"http"`
-	AuditWebhook map[string]http.Config  `json:"audit"`
-	AuditKafka   map[string]kafka.Config `json:"audit_kafka"`
+	Console      Console                `json:"console"`
+	HTTP         map[string]http.Config `json:"http"`
+	AuditWebhook map[string]http.Config `json:"audit"`
 }
 
 // NewConfig - initialize new logger config.
@@ -299,7 +202,6 @@ func NewConfig() Config {
 		},
 		HTTP:         make(map[string]http.Config),
 		AuditWebhook: make(map[string]http.Config),
-		AuditKafka:   make(map[string]kafka.Config),
 	}
 
 	return cfg
@@ -372,76 +274,6 @@ func lookupLegacyConfigForSubSys(ctx context.Context, subSys string) Config {
 		}
 	}
 	return cfg
-}
-
-func lookupAuditKafkaConfig(scfg config.Config, cfg Config) (Config, error) {
-	for k, kv := range config.Merge(scfg[config.AuditKafkaSubSys], EnvKafkaEnable, DefaultAuditKafkaKVS) {
-		enabledCfgVal := getCfgVal(EnvKafkaEnable, k, kv.Get(config.Enable))
-		enabled, err := config.ParseBool(enabledCfgVal)
-		if err != nil {
-			return cfg, err
-		}
-		if !enabled {
-			continue
-		}
-		var brokers []xnet.Host
-		kafkaBrokers := getCfgVal(EnvKafkaBrokers, k, kv.Get(KafkaBrokers))
-		if len(kafkaBrokers) == 0 {
-			return cfg, config.Errorf("kafka 'brokers' cannot be empty")
-		}
-		for s := range strings.SplitSeq(kafkaBrokers, config.ValueSeparator) {
-			var host *xnet.Host
-			host, err = xnet.ParseHost(s)
-			if err != nil {
-				break
-			}
-			brokers = append(brokers, *host)
-		}
-		if err != nil {
-			return cfg, err
-		}
-
-		clientAuthCfgVal := getCfgVal(EnvKafkaTLSClientAuth, k, kv.Get(KafkaTLSClientAuth))
-		clientAuth, err := strconv.Atoi(clientAuthCfgVal)
-		if err != nil {
-			return cfg, err
-		}
-
-		kafkaArgs := kafka.Config{
-			Enabled: enabled,
-			Brokers: brokers,
-			Topic:   getCfgVal(EnvKafkaTopic, k, kv.Get(KafkaTopic)),
-			Version: getCfgVal(EnvKafkaVersion, k, kv.Get(KafkaVersion)),
-		}
-
-		kafkaArgs.TLS.Enable = getCfgVal(EnvKafkaTLS, k, kv.Get(KafkaTLS)) == config.EnableOn
-		kafkaArgs.TLS.SkipVerify = getCfgVal(EnvKafkaTLSSkipVerify, k, kv.Get(KafkaTLSSkipVerify)) == config.EnableOn
-		kafkaArgs.TLS.ClientAuth = tls.ClientAuthType(clientAuth)
-
-		kafkaArgs.TLS.ClientTLSCert = getCfgVal(EnvKafkaClientTLSCert, k, kv.Get(KafkaClientTLSCert))
-		kafkaArgs.TLS.ClientTLSKey = getCfgVal(EnvKafkaClientTLSKey, k, kv.Get(KafkaClientTLSKey))
-
-		kafkaArgs.SASL.Enable = getCfgVal(EnvKafkaSASLEnable, k, kv.Get(KafkaSASL)) == config.EnableOn
-		kafkaArgs.SASL.User = getCfgVal(EnvKafkaSASLUsername, k, kv.Get(KafkaSASLUsername))
-		kafkaArgs.SASL.Password = getCfgVal(EnvKafkaSASLPassword, k, kv.Get(KafkaSASLPassword))
-		kafkaArgs.SASL.Mechanism = getCfgVal(EnvKafkaSASLMechanism, k, kv.Get(KafkaSASLMechanism))
-
-		kafkaArgs.QueueDir = getCfgVal(EnvKafkaQueueDir, k, kv.Get(KafkaQueueDir))
-
-		queueSizeCfgVal := getCfgVal(EnvKafkaQueueSize, k, kv.Get(KafkaQueueSize))
-		queueSize, err := strconv.Atoi(queueSizeCfgVal)
-		if err != nil {
-			return cfg, err
-		}
-		if queueSize <= 0 {
-			return cfg, errInvalidQueueSize
-		}
-		kafkaArgs.QueueSize = queueSize
-
-		cfg.AuditKafka[k] = kafkaArgs
-	}
-
-	return cfg, nil
 }
 
 func lookupLoggerWebhookConfig(scfg config.Config, cfg Config) (Config, error) {
@@ -638,11 +470,6 @@ func LookupConfigForSubSys(ctx context.Context, scfg config.Config, subSys strin
 	case config.AuditWebhookSubSys:
 		cfg = lookupLegacyConfigForSubSys(ctx, config.AuditWebhookSubSys)
 		if cfg, err = lookupAuditWebhookConfig(scfg, cfg); err != nil {
-			return cfg, err
-		}
-	case config.AuditKafkaSubSys:
-		cfg.AuditKafka = make(map[string]kafka.Config)
-		if cfg, err = lookupAuditKafkaConfig(scfg, cfg); err != nil {
 			return cfg, err
 		}
 	}

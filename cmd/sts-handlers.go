@@ -28,13 +28,12 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/minio/madmin-go/v3"
 	"github.com/minio/minio/internal/auth"
-	"github.com/minio/minio/internal/config/identity/openid"
-	"github.com/minio/minio/internal/hash/sha256"
+	"github.com/minio/minio/internal/config"
+	"github.com/minio/minio/internal/env"
 	xhttp "github.com/minio/minio/internal/http"
 	"github.com/minio/minio/internal/logger"
 	"github.com/minio/mux"
@@ -44,26 +43,16 @@ import (
 
 const (
 	// STS API version.
-	stsAPIVersion             = "2011-06-15"
-	stsVersion                = "Version"
-	stsAction                 = "Action"
-	stsPolicy                 = "Policy"
-	stsToken                  = "Token"
-	stsRoleArn                = "RoleArn"
-	stsWebIdentityToken       = "WebIdentityToken"
-	stsWebIdentityAccessToken = "WebIdentityAccessToken" // only valid if UserInfo is enabled.
-	stsDurationSeconds        = "DurationSeconds"
-	stsLDAPUsername           = "LDAPUsername"
-	stsLDAPPassword           = "LDAPPassword"
-	stsRevokeTokenType        = "TokenRevokeType"
+	stsAPIVersion      = "2011-06-15"
+	stsVersion         = "Version"
+	stsAction          = "Action"
+	stsPolicy          = "Policy"
+	stsDurationSeconds = "DurationSeconds"
+	stsRevokeTokenType = "TokenRevokeType"
 
 	// STS API action constants
-	clientGrants        = "AssumeRoleWithClientGrants"
-	webIdentity         = "AssumeRoleWithWebIdentity"
-	ldapIdentity        = "AssumeRoleWithLDAPIdentity"
-	clientCertificate   = "AssumeRoleWithCertificate"
-	customTokenIdentity = "AssumeRoleWithCustomToken"
-	assumeRole          = "AssumeRole"
+	clientCertificate = "AssumeRoleWithCertificate"
+	assumeRole        = "AssumeRole"
 
 	stsRequestBodyLimit = 10 * (1 << 20) // 10 MiB
 
@@ -79,9 +68,6 @@ const (
 	// LDAP claim keys
 	ldapUser       = "ldapUser"       // this is a key name for a normalized DN value
 	ldapActualUser = "ldapActualUser" // this is a key name for the actual DN value
-	ldapUserN      = "ldapUsername"   // this is a key name for the short/login username
-	// Claim key-prefix for LDAP attributes
-	ldapAttribPrefix = "ldapAttrib_"
 
 	// Role Claim key
 	roleArnClaim = "roleArn"
@@ -151,40 +137,9 @@ func registerSTSRouter(router *mux.Router) {
 		return ctypeOk && authOk && noQueries
 	}).HandlerFunc(httpTraceAll(sts.AssumeRole))
 
-	// Assume roles with JWT handler, handles both ClientGrants and WebIdentity.
-	stsRouter.Methods(http.MethodPost).MatcherFunc(func(r *http.Request, rm *mux.RouteMatch) bool {
-		ctypeOk := wildcard.MatchSimple("application/x-www-form-urlencoded*", r.Header.Get(xhttp.ContentType))
-		noQueries := len(r.URL.RawQuery) == 0
-		return ctypeOk && noQueries
-	}).HandlerFunc(httpTraceAll(sts.AssumeRoleWithSSO))
-
-	// AssumeRoleWithClientGrants
-	stsRouter.Methods(http.MethodPost).HandlerFunc(httpTraceAll(sts.AssumeRoleWithClientGrants)).
-		Queries(stsAction, clientGrants).
-		Queries(stsVersion, stsAPIVersion).
-		Queries(stsToken, "{Token:.*}")
-
-	// AssumeRoleWithWebIdentity
-	stsRouter.Methods(http.MethodPost).HandlerFunc(httpTraceAll(sts.AssumeRoleWithWebIdentity)).
-		Queries(stsAction, webIdentity).
-		Queries(stsVersion, stsAPIVersion).
-		Queries(stsWebIdentityToken, "{Token:.*}")
-
-	// AssumeRoleWithLDAPIdentity
-	stsRouter.Methods(http.MethodPost).HandlerFunc(httpTraceAll(sts.AssumeRoleWithLDAPIdentity)).
-		Queries(stsAction, ldapIdentity).
-		Queries(stsVersion, stsAPIVersion).
-		Queries(stsLDAPUsername, "{LDAPUsername:.*}").
-		Queries(stsLDAPPassword, "{LDAPPassword:.*}")
-
 	// AssumeRoleWithCertificate
 	stsRouter.Methods(http.MethodPost).HandlerFunc(httpTraceAll(sts.AssumeRoleWithCertificate)).
 		Queries(stsAction, clientCertificate).
-		Queries(stsVersion, stsAPIVersion)
-
-	// AssumeRoleWithCustomToken
-	stsRouter.Methods(http.MethodPost).HandlerFunc(httpTraceAll(sts.AssumeRoleWithCustomToken)).
-		Queries(stsAction, customTokenIdentity).
 		Queries(stsVersion, stsAPIVersion)
 }
 
@@ -302,7 +257,7 @@ func (sts *stsAPIHandlers) AssumeRole(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	duration, err := openid.GetDefaultExpiration(r.Form.Get(stsDurationSeconds))
+	duration, err := getDefaultSTSExpiration(r.Form.Get(stsDurationSeconds))
 	if err != nil {
 		writeSTSErrorResponse(ctx, w, ErrSTSInvalidParameterValue, err)
 		return
@@ -370,417 +325,29 @@ func (sts *stsAPIHandlers) AssumeRole(w http.ResponseWriter, r *http.Request) {
 	writeSuccessResponseXML(w, encodeResponse(assumeRoleResponse))
 }
 
-func (sts *stsAPIHandlers) AssumeRoleWithSSO(w http.ResponseWriter, r *http.Request) {
-	ctx := newContext(r, w, "AssumeRoleSSOCommon")
-
-	claims := stsClaims{}
-	defer logger.AuditLog(ctx, w, r, claims)
-
-	// Parse the incoming form data.
-	if err := parseForm(r); err != nil {
-		writeSTSErrorResponse(ctx, w, ErrSTSInvalidParameterValue, err)
-		return
+// getDefaultSTSExpiration returns the default STS expiration duration.
+func getDefaultSTSExpiration(dsecs string) (time.Duration, error) {
+	timeout := env.Get(config.EnvMinioStsDuration, "")
+	defaultExpiryDuration, err := time.ParseDuration(timeout)
+	if err != nil {
+		defaultExpiryDuration = time.Hour
 	}
-
-	if r.Form.Get(stsVersion) != stsAPIVersion {
-		writeSTSErrorResponse(ctx, w, ErrSTSMissingParameter, fmt.Errorf("Invalid STS API version %s, expecting %s", r.Form.Get("Version"), stsAPIVersion))
-		return
-	}
-
-	action := r.Form.Get(stsAction)
-	switch action {
-	case ldapIdentity:
-		sts.AssumeRoleWithLDAPIdentity(w, r)
-		return
-	case clientGrants, webIdentity:
-	default:
-		writeSTSErrorResponse(ctx, w, ErrSTSInvalidParameterValue, fmt.Errorf("Unsupported action %s", action))
-		return
-	}
-
-	ctx = newContext(r, w, action)
-
-	token := r.Form.Get(stsToken)
-	if token == "" {
-		token = r.Form.Get(stsWebIdentityToken)
-	}
-
-	accessToken := r.Form.Get(stsWebIdentityAccessToken)
-
-	// RoleARN parameter processing: If a role ARN is given in the request, we
-	// use that and validate the authentication request. If not, we assume this
-	// is an STS request for a claim based IDP (if one is present) and set
-	// roleArn = openid.DummyRoleARN.
-	//
-	// Currently, we do not support multiple claim based IDPs, as there is no
-	// defined parameter to disambiguate the intended IDP in this STS request.
-	roleArn := openid.DummyRoleARN
-	roleArnStr := r.Form.Get(stsRoleArn)
-	isRolePolicyProvider := roleArnStr != ""
-	if isRolePolicyProvider {
-		var err error
-		roleArn, _, err = globalIAMSys.GetRolePolicy(roleArnStr)
+	if timeout == "" && dsecs != "" {
+		expirySecs, err := strconv.ParseInt(dsecs, 10, 64)
 		if err != nil {
-			// If there is no claim-based provider configured, then an
-			// unrecognized roleArn is an error
-			if strings.TrimSpace(iamPolicyClaimNameOpenID()) == "" {
-				writeSTSErrorResponse(ctx, w, ErrSTSInvalidParameterValue,
-					fmt.Errorf("Error processing %s parameter: %v", stsRoleArn, err))
-				return
-			}
-			// If there *is* a claim-based provider configured, then
-			// treat an unrecognized roleArn the same as no roleArn
-			// at all.  This is to support clients like the AWS SDKs
-			// or CLI that will not allow an AssumeRoleWithWebIdentity
-			// call without a RoleARN parameter - for these cases the
-			// user can supply a dummy ARN, which Minio will ignore.
-			roleArn = openid.DummyRoleARN
-			isRolePolicyProvider = false
+			return 0, auth.ErrInvalidDuration
 		}
-	}
-
-	if !globalIAMSys.Initialized() {
-		writeSTSErrorResponse(ctx, w, ErrSTSIAMNotInitialized, errIAMNotInitialized)
-		return
-	}
-
-	// Validate JWT; check clientID in claims matches the one associated with the roleArn
-	if err := globalIAMSys.OpenIDConfig.Validate(r.Context(), roleArn, token, accessToken, r.Form.Get(stsDurationSeconds), claims); err != nil {
-		switch err {
-		case openid.ErrTokenExpired:
-			switch action {
-			case clientGrants:
-				writeSTSErrorResponse(ctx, w, ErrSTSClientGrantsExpiredToken, err)
-			case webIdentity:
-				writeSTSErrorResponse(ctx, w, ErrSTSWebIdentityExpiredToken, err)
-			}
-			return
-		case auth.ErrInvalidDuration:
-			writeSTSErrorResponse(ctx, w, ErrSTSInvalidParameterValue, err)
-			return
+		if expirySecs < config.MinExpiration || expirySecs > config.MaxExpiration {
+			return 0, auth.ErrInvalidDuration
 		}
-		writeSTSErrorResponse(ctx, w, ErrSTSInvalidParameterValue, err)
-		return
+		defaultExpiryDuration = time.Duration(expirySecs) * time.Second
+	} else if timeout == "" && dsecs == "" {
+		return time.Hour, nil
 	}
-
-	var policyName string
-	if isRolePolicyProvider {
-		// If roleArn is used, we set it as a claim, and use the
-		// associated policy when credentials are used.
-		claims[roleArnClaim] = roleArn.String()
-	} else {
-		// If no role policy is configured, then we use claims from the
-		// JWT. This is a MinIO STS API specific value, this value
-		// should be set and configured on your identity provider as
-		// part of JWT custom claims.
-		policySet, ok := policy.GetPoliciesFromClaims(claims, iamPolicyClaimNameOpenID())
-		policies := strings.Join(policySet.ToSlice(), ",")
-		if ok {
-			policyName = globalIAMSys.CurrentPolicies(policies)
-		}
-
-		if newGlobalAuthZPluginFn() == nil {
-			if !ok {
-				writeSTSErrorResponse(ctx, w, ErrSTSInvalidParameterValue,
-					fmt.Errorf("%s claim missing from the JWT token, credentials will not be generated", iamPolicyClaimNameOpenID()))
-				return
-			} else if policyName == "" {
-				writeSTSErrorResponse(ctx, w, ErrSTSInvalidParameterValue,
-					fmt.Errorf("None of the given policies (`%s`) are defined, credentials will not be generated", policies))
-				return
-			}
-		}
-		claims[iamPolicyClaimNameOpenID()] = policyName
+	if defaultExpiryDuration.Seconds() < config.MinExpiration || defaultExpiryDuration.Seconds() > config.MaxExpiration {
+		return 0, auth.ErrInvalidDuration
 	}
-
-	tokenRevokeType := r.Form.Get(stsRevokeTokenType)
-	if tokenRevokeType != "" {
-		claims[tokenRevokeTypeClaim] = tokenRevokeType
-	}
-
-	if err := claims.populateSessionPolicy(r.Form); err != nil {
-		writeSTSErrorResponse(ctx, w, ErrSTSInvalidParameterValue, err)
-		return
-	}
-
-	secret, err := getTokenSigningKey()
-	if err != nil {
-		writeSTSErrorResponse(ctx, w, ErrSTSInternalError, err)
-		return
-	}
-	cred, err := auth.GetNewCredentialsWithMetadata(claims, secret)
-	if err != nil {
-		writeSTSErrorResponse(ctx, w, ErrSTSInternalError, err)
-		return
-	}
-
-	// https://openid.net/specs/openid-connect-core-1_0.html#ClaimStability
-	// claim is only considered stable when subject and iss are used together
-	// this is to ensure that ParentUser doesn't change and we get to use
-	// parentUser as per the requirements for service accounts for OpenID
-	// based logins.
-	var subFromToken string
-	if v, ok := claims[subClaim]; ok {
-		subFromToken, _ = v.(string)
-	}
-
-	if subFromToken == "" {
-		writeSTSErrorResponse(ctx, w, ErrSTSInvalidParameterValue,
-			errors.New("STS JWT Token has `sub` claim missing, `sub` claim is mandatory"))
-		return
-	}
-
-	var issFromToken string
-	if v, ok := claims[issClaim]; ok {
-		issFromToken, _ = v.(string)
-	}
-
-	// Since issFromToken can have `/` characters (it is typically the
-	// provider URL), we hash and encode it to base64 here. This is needed
-	// because there will be a policy mapping stored on drives whose
-	// filename is this parentUser: therefore, it needs to have only valid
-	// filename characters and needs to have bounded length.
-	{
-		h := sha256.New()
-		h.Write([]byte("openid:" + subFromToken + ":" + issFromToken))
-		bs := h.Sum(nil)
-		cred.ParentUser = base64.RawURLEncoding.EncodeToString(bs)
-	}
-
-	// Deny this assume role request if the policy that the user intends to bind
-	// has a sts:DurationSeconds condition, which is not satisfied as well
-	{
-		p := policyName
-		if p == "" {
-			var err error
-			_, p, err = globalIAMSys.GetRolePolicy(roleArnStr)
-			if err != nil {
-				writeSTSErrorResponse(ctx, w, ErrSTSAccessDenied, err)
-				return
-			}
-			if newGlobalAuthZPluginFn() == nil {
-				// if authZ is not set - we expect the policies to be present.
-				if globalIAMSys.CurrentPolicies(p) == "" {
-					writeSTSErrorResponse(ctx, w, ErrSTSInvalidParameterValue,
-						fmt.Errorf("None of the given policies (`%s`) are defined, credentials will not be generated", p))
-					return
-				}
-			}
-		}
-
-		if !globalIAMSys.doesPolicyAllow(p, policy.Args{
-			DenyOnly:        true,
-			Action:          policy.AssumeRoleWithWebIdentityAction,
-			ConditionValues: getSTSConditionValues(r, "", cred),
-			Claims:          cred.Claims,
-		}) {
-			writeSTSErrorResponse(ctx, w, ErrSTSAccessDenied, errors.New("this user does not have enough permission"))
-			return
-		}
-	}
-
-	// Set the newly generated credentials.
-	updatedAt, err := globalIAMSys.SetTempUser(ctx, cred.AccessKey, cred, policyName)
-	if err != nil {
-		writeSTSErrorResponse(ctx, w, ErrSTSInternalError, err)
-		return
-	}
-
-	// Call hook for site replication.
-	replLogIf(ctx, globalSiteReplicationSys.IAMChangeHook(ctx, madmin.SRIAMItem{
-		Type: madmin.SRIAMItemSTSAcc,
-		STSCredential: &madmin.SRSTSCredential{
-			AccessKey:           cred.AccessKey,
-			SecretKey:           cred.SecretKey,
-			SessionToken:        cred.SessionToken,
-			ParentUser:          cred.ParentUser,
-			ParentPolicyMapping: policyName,
-		},
-		UpdatedAt: updatedAt,
-	}))
-
-	var encodedSuccessResponse []byte
-	switch action {
-	case clientGrants:
-		clientGrantsResponse := &AssumeRoleWithClientGrantsResponse{
-			Result: ClientGrantsResult{
-				Credentials:      cred,
-				SubjectFromToken: subFromToken,
-			},
-		}
-		clientGrantsResponse.ResponseMetadata.RequestID = w.Header().Get(xhttp.AmzRequestID)
-		encodedSuccessResponse = encodeResponse(clientGrantsResponse)
-	case webIdentity:
-		webIdentityResponse := &AssumeRoleWithWebIdentityResponse{
-			Result: WebIdentityResult{
-				Credentials:                 cred,
-				SubjectFromWebIdentityToken: subFromToken,
-			},
-		}
-		webIdentityResponse.ResponseMetadata.RequestID = w.Header().Get(xhttp.AmzRequestID)
-		encodedSuccessResponse = encodeResponse(webIdentityResponse)
-	}
-
-	writeSuccessResponseXML(w, encodedSuccessResponse)
-}
-
-// AssumeRoleWithWebIdentity - implementation of AWS STS API supporting OAuth2.0
-// users from web identity provider such as Facebook, Google, or any OpenID
-// Connect-compatible identity provider.
-//
-// Eg:-
-//
-//	$ curl https://minio:9000/?Action=AssumeRoleWithWebIdentity&WebIdentityToken=<jwt>
-func (sts *stsAPIHandlers) AssumeRoleWithWebIdentity(w http.ResponseWriter, r *http.Request) {
-	sts.AssumeRoleWithSSO(w, r)
-}
-
-// AssumeRoleWithClientGrants - implementation of AWS STS extension API supporting
-// OAuth2.0 client credential grants.
-//
-// Eg:-
-//
-//	$ curl https://minio:9000/?Action=AssumeRoleWithClientGrants&Token=<jwt>
-func (sts *stsAPIHandlers) AssumeRoleWithClientGrants(w http.ResponseWriter, r *http.Request) {
-	sts.AssumeRoleWithSSO(w, r)
-}
-
-// AssumeRoleWithLDAPIdentity - implements user auth against LDAP server
-func (sts *stsAPIHandlers) AssumeRoleWithLDAPIdentity(w http.ResponseWriter, r *http.Request) {
-	ctx := newContext(r, w, "AssumeRoleWithLDAPIdentity")
-
-	claims := stsClaims{}
-	defer logger.AuditLog(ctx, w, r, claims, stsLDAPPassword)
-
-	// Parse the incoming form data.
-	if err := parseForm(r); err != nil {
-		writeSTSErrorResponse(ctx, w, ErrSTSInvalidParameterValue, err)
-		return
-	}
-
-	if r.Form.Get(stsVersion) != stsAPIVersion {
-		writeSTSErrorResponse(ctx, w, ErrSTSMissingParameter,
-			fmt.Errorf("Invalid STS API version %s, expecting %s", r.Form.Get("Version"), stsAPIVersion))
-		return
-	}
-
-	ldapUsername := r.Form.Get(stsLDAPUsername)
-	ldapPassword := r.Form.Get(stsLDAPPassword)
-
-	if ldapUsername == "" || ldapPassword == "" {
-		writeSTSErrorResponse(ctx, w, ErrSTSMissingParameter, fmt.Errorf("LDAPUsername and LDAPPassword cannot be empty"))
-		return
-	}
-
-	action := r.Form.Get(stsAction)
-	switch action {
-	case ldapIdentity:
-	default:
-		writeSTSErrorResponse(ctx, w, ErrSTSInvalidParameterValue, fmt.Errorf("Unsupported action %s", action))
-		return
-	}
-
-	if err := claims.populateSessionPolicy(r.Form); err != nil {
-		writeSTSErrorResponse(ctx, w, ErrSTSInvalidParameterValue, err)
-		return
-	}
-
-	if !globalIAMSys.Initialized() {
-		writeSTSErrorResponse(ctx, w, ErrSTSIAMNotInitialized, errIAMNotInitialized)
-		return
-	}
-
-	lookupResult, groupDistNames, err := globalIAMSys.LDAPConfig.Bind(ldapUsername, ldapPassword)
-	if err != nil {
-		err = fmt.Errorf("LDAP server error: %w", err)
-		writeSTSErrorResponse(ctx, w, ErrSTSInvalidParameterValue, err)
-		return
-	}
-	ldapUserDN := lookupResult.NormDN
-	ldapActualUserDN := lookupResult.ActualDN
-
-	// Check if this user or their groups have a policy applied.
-	ldapPolicies, err := globalIAMSys.PolicyDBGet(ldapUserDN, groupDistNames...)
-	if err != nil {
-		writeSTSErrorResponse(ctx, w, ErrSTSInternalError, err)
-		return
-	}
-	if len(ldapPolicies) == 0 && newGlobalAuthZPluginFn() == nil {
-		writeSTSErrorResponse(ctx, w, ErrSTSInvalidParameterValue,
-			fmt.Errorf("expecting a policy to be set for user `%s` or one of their groups: `%s` - rejecting this request",
-				ldapActualUserDN, strings.Join(groupDistNames, "`,`")))
-		return
-	}
-
-	expiryDur, err := globalIAMSys.LDAPConfig.GetExpiryDuration(r.Form.Get(stsDurationSeconds))
-	if err != nil {
-		writeSTSErrorResponse(ctx, w, ErrSTSInvalidParameterValue, err)
-		return
-	}
-
-	claims[expClaim] = UTCNow().Add(expiryDur).Unix()
-	claims[ldapUser] = ldapUserDN
-	claims[ldapActualUser] = ldapActualUserDN
-	claims[ldapUserN] = ldapUsername
-	// Add lookup up LDAP attributes as claims.
-	for attrib, value := range lookupResult.Attributes {
-		claims[ldapAttribPrefix+attrib] = value
-	}
-	tokenRevokeType := r.Form.Get(stsRevokeTokenType)
-	if tokenRevokeType != "" {
-		claims[tokenRevokeTypeClaim] = tokenRevokeType
-	}
-
-	secret, err := getTokenSigningKey()
-	if err != nil {
-		writeSTSErrorResponse(ctx, w, ErrSTSInternalError, err)
-		return
-	}
-
-	cred, err := auth.GetNewCredentialsWithMetadata(claims, secret)
-	if err != nil {
-		writeSTSErrorResponse(ctx, w, ErrSTSInternalError, err)
-		return
-	}
-
-	// Set the parent of the temporary access key, this is useful
-	// in obtaining service accounts by this cred.
-	cred.ParentUser = ldapUserDN
-
-	// Set this value to LDAP groups, LDAP user can be part
-	// of large number of groups
-	cred.Groups = groupDistNames
-
-	// Set the newly generated credentials, policyName is empty on purpose
-	// LDAP policies are applied automatically using their ldapUser, ldapGroups
-	// mapping.
-	updatedAt, err := globalIAMSys.SetTempUser(ctx, cred.AccessKey, cred, "")
-	if err != nil {
-		writeSTSErrorResponse(ctx, w, ErrSTSInternalError, err)
-		return
-	}
-
-	// Call hook for site replication.
-	replLogIf(ctx, globalSiteReplicationSys.IAMChangeHook(ctx, madmin.SRIAMItem{
-		Type: madmin.SRIAMItemSTSAcc,
-		STSCredential: &madmin.SRSTSCredential{
-			AccessKey:    cred.AccessKey,
-			SecretKey:    cred.SecretKey,
-			SessionToken: cred.SessionToken,
-			ParentUser:   cred.ParentUser,
-		},
-		UpdatedAt: updatedAt,
-	}))
-
-	ldapIdentityResponse := &AssumeRoleWithLDAPResponse{
-		Result: LDAPIdentityResult{
-			Credentials: cred,
-		},
-	}
-	ldapIdentityResponse.ResponseMetadata.RequestID = w.Header().Get(xhttp.AmzRequestID)
-	encodedSuccessResponse := encodeResponse(ldapIdentityResponse)
-
-	writeSuccessResponseXML(w, encodedSuccessResponse)
+	return defaultExpiryDuration, nil
 }
 
 // AssumeRoleWithCertificate implements user authentication with client certificates.
@@ -965,156 +532,6 @@ func (sts *stsAPIHandlers) AssumeRoleWithCertificate(w http.ResponseWriter, r *h
 
 	response := new(AssumeRoleWithCertificateResponse)
 	response.Result.Credentials = tmpCredentials
-	response.Metadata.RequestID = w.Header().Get(xhttp.AmzRequestID)
-	writeSuccessResponseXML(w, encodeResponse(response))
-}
-
-// AssumeRoleWithCustomToken implements user authentication with custom tokens.
-// These tokens are opaque to MinIO and are verified by a configured (external)
-// Identity Management Plugin.
-//
-// API endpoint: https://minio:9000?Action=AssumeRoleWithCustomToken&Token=xxx
-func (sts *stsAPIHandlers) AssumeRoleWithCustomToken(w http.ResponseWriter, r *http.Request) {
-	ctx := newContext(r, w, "AssumeRoleWithCustomToken")
-
-	claims := make(map[string]any)
-
-	auditLogFilterKeys := []string{stsToken}
-	defer logger.AuditLog(ctx, w, r, claims, auditLogFilterKeys...)
-
-	if !globalIAMSys.Initialized() {
-		writeSTSErrorResponse(ctx, w, ErrSTSIAMNotInitialized, errIAMNotInitialized)
-		return
-	}
-
-	authn := newGlobalAuthNPluginFn()
-	if authn == nil {
-		writeSTSErrorResponse(ctx, w, ErrSTSNotInitialized, errors.New("STS API 'AssumeRoleWithCustomToken' is disabled"))
-		return
-	}
-
-	action := r.Form.Get(stsAction)
-	if action != customTokenIdentity {
-		writeSTSErrorResponse(ctx, w, ErrSTSInvalidParameterValue, fmt.Errorf("Unsupported action %s", action))
-		return
-	}
-
-	token := r.Form.Get(stsToken)
-	if token == "" {
-		writeSTSErrorResponse(ctx, w, ErrSTSInvalidParameterValue, fmt.Errorf("Invalid empty `Token` parameter provided"))
-		return
-	}
-
-	durationParam := r.Form.Get(stsDurationSeconds)
-	var requestedDuration int
-	if durationParam != "" {
-		var err error
-		requestedDuration, err = strconv.Atoi(durationParam)
-		if err != nil {
-			writeSTSErrorResponse(ctx, w, ErrSTSInvalidParameterValue, fmt.Errorf("Invalid requested duration: %s", durationParam))
-			return
-		}
-	}
-
-	roleArnStr := r.Form.Get(stsRoleArn)
-	roleArn, _, err := globalIAMSys.GetRolePolicy(roleArnStr)
-	if err != nil {
-		writeSTSErrorResponse(ctx, w, ErrSTSInvalidParameterValue,
-			fmt.Errorf("Error processing parameter %s: %v", stsRoleArn, err))
-		return
-	}
-
-	_, policyName, err := globalIAMSys.GetRolePolicy(roleArnStr)
-	if err != nil {
-		writeSTSErrorResponse(ctx, w, ErrSTSAccessDenied, err)
-		return
-	}
-
-	if newGlobalAuthZPluginFn() == nil { // if authZ is not set - we expect the policyname to be present.
-		if globalIAMSys.CurrentPolicies(policyName) == "" {
-			writeSTSErrorResponse(ctx, w, ErrSTSInvalidParameterValue,
-				fmt.Errorf("None of the given policies (`%s`) are defined, credentials will not be generated", policyName))
-			return
-		}
-	}
-
-	res, err := authn.Authenticate(roleArn, token)
-	if err != nil {
-		writeSTSErrorResponse(ctx, w, ErrSTSInvalidParameterValue, err)
-		return
-	}
-
-	// If authentication failed, return the error message to the user.
-	if res.Failure != nil {
-		writeSTSErrorResponse(ctx, w, ErrSTSUpstreamError, errors.New(res.Failure.Reason))
-		return
-	}
-
-	// It is required that parent user be set.
-	if res.Success.User == "" {
-		writeSTSErrorResponse(ctx, w, ErrSTSUpstreamError, errors.New("A valid user was not returned by the authenticator."))
-		return
-	}
-
-	// Expiry is set as minimum of requested value and value allowed by auth
-	// plugin.
-	expiry := res.Success.MaxValiditySeconds
-	if durationParam != "" && requestedDuration < expiry {
-		expiry = requestedDuration
-	}
-
-	parentUser := "custom" + getKeySeparator() + res.Success.User
-
-	// metadata map
-	claims[expClaim] = UTCNow().Add(time.Duration(expiry) * time.Second).Unix()
-	claims[subClaim] = parentUser
-	claims[roleArnClaim] = roleArn.String()
-	claims[parentClaim] = parentUser
-	tokenRevokeType := r.Form.Get(stsRevokeTokenType)
-	if tokenRevokeType != "" {
-		claims[tokenRevokeTypeClaim] = tokenRevokeType
-	}
-
-	// Add all other claims from the plugin **without** replacing any
-	// existing claims.
-	for k, v := range res.Success.Claims {
-		if _, ok := claims[k]; !ok {
-			claims[k] = v
-		}
-	}
-	secretKey, err := getTokenSigningKey()
-	if err != nil {
-		writeSTSErrorResponse(ctx, w, ErrSTSInternalError, err)
-		return
-	}
-	tmpCredentials, err := auth.GetNewCredentialsWithMetadata(claims, secretKey)
-	if err != nil {
-		writeSTSErrorResponse(ctx, w, ErrSTSInternalError, err)
-		return
-	}
-
-	tmpCredentials.ParentUser = parentUser
-	updatedAt, err := globalIAMSys.SetTempUser(ctx, tmpCredentials.AccessKey, tmpCredentials, "")
-	if err != nil {
-		writeSTSErrorResponse(ctx, w, ErrSTSInternalError, err)
-		return
-	}
-
-	// Call hook for site replication.
-	replLogIf(ctx, globalSiteReplicationSys.IAMChangeHook(ctx, madmin.SRIAMItem{
-		Type: madmin.SRIAMItemSTSAcc,
-		STSCredential: &madmin.SRSTSCredential{
-			AccessKey:    tmpCredentials.AccessKey,
-			SecretKey:    tmpCredentials.SecretKey,
-			SessionToken: tmpCredentials.SessionToken,
-			ParentUser:   tmpCredentials.ParentUser,
-		},
-		UpdatedAt: updatedAt,
-	}))
-
-	response := new(AssumeRoleWithCustomTokenResponse)
-	response.Result.Credentials = tmpCredentials
-	response.Result.AssumedUser = parentUser
 	response.Metadata.RequestID = w.Header().Get(xhttp.AmzRequestID)
 	writeSuccessResponseXML(w, encodeResponse(response))
 }

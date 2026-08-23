@@ -18,7 +18,6 @@
 package cmd
 
 import (
-	"fmt"
 	"maps"
 	"math"
 	"sync/atomic"
@@ -35,12 +34,6 @@ type ReplicationLatency struct {
 	UploadHistogram LastMinuteHistogram
 }
 
-// Merge two replication latency into a new one
-func (rl ReplicationLatency) merge(other ReplicationLatency) (newReplLatency ReplicationLatency) {
-	newReplLatency.UploadHistogram = rl.UploadHistogram.Merge(other.UploadHistogram)
-	return newReplLatency
-}
-
 // Get upload latency of each object size range
 func (rl ReplicationLatency) getUploadLatency() (ret map[string]uint64) {
 	ret = make(map[string]uint64)
@@ -52,96 +45,15 @@ func (rl ReplicationLatency) getUploadLatency() (ret map[string]uint64) {
 	return ret
 }
 
-// Update replication upload latency with a new value
-func (rl *ReplicationLatency) update(size int64, duration time.Duration) {
-	rl.UploadHistogram.Add(size, duration)
-}
-
 // ReplicationLastMinute has last minute replication counters
 type ReplicationLastMinute struct {
 	LastMinute lastMinuteLatency
-}
-
-func (rl ReplicationLastMinute) merge(other ReplicationLastMinute) (nl ReplicationLastMinute) {
-	nl = ReplicationLastMinute{rl.LastMinute.merge(other.LastMinute)}
-	return nl
-}
-
-func (rl *ReplicationLastMinute) addsize(n int64) {
-	t := time.Now().Unix()
-	rl.LastMinute.addAll(t-1, AccElem{Total: t - 1, Size: n, N: 1})
-}
-
-func (rl *ReplicationLastMinute) String() string {
-	t := rl.LastMinute.getTotal()
-	return fmt.Sprintf("ReplicationLastMinute sz= %d, n=%d , dur=%d", t.Size, t.N, t.Total)
-}
-
-func (rl *ReplicationLastMinute) getTotal() AccElem {
-	return rl.LastMinute.getTotal()
 }
 
 // ReplicationLastHour keeps track of replication counts over the last hour
 type ReplicationLastHour struct {
 	Totals  [60]AccElem
 	LastMin int64
-}
-
-// Merge data of two ReplicationLastHour structure
-func (l ReplicationLastHour) merge(o ReplicationLastHour) (merged ReplicationLastHour) {
-	if l.LastMin > o.LastMin {
-		o.forwardTo(l.LastMin)
-		merged.LastMin = l.LastMin
-	} else {
-		l.forwardTo(o.LastMin)
-		merged.LastMin = o.LastMin
-	}
-
-	for i := range merged.Totals {
-		merged.Totals[i] = AccElem{
-			Total: l.Totals[i].Total + o.Totals[i].Total,
-			N:     l.Totals[i].N + o.Totals[i].N,
-			Size:  l.Totals[i].Size + o.Totals[i].Size,
-		}
-	}
-	return merged
-}
-
-// Add  a new duration data
-func (l *ReplicationLastHour) addsize(sz int64) {
-	minutes := time.Now().Unix() / 60
-	l.forwardTo(minutes)
-	winIdx := minutes % 60
-	l.Totals[winIdx].merge(AccElem{Total: minutes, Size: sz, N: 1})
-	l.LastMin = minutes
-}
-
-// Merge all recorded counts of last hour into one
-func (l *ReplicationLastHour) getTotal() AccElem {
-	var res AccElem
-	minutes := time.Now().Unix() / 60
-	l.forwardTo(minutes)
-	for _, elem := range l.Totals[:] {
-		res.merge(elem)
-	}
-	return res
-}
-
-// forwardTo time t, clearing any entries in between.
-func (l *ReplicationLastHour) forwardTo(t int64) {
-	if l.LastMin >= t {
-		return
-	}
-	if t-l.LastMin >= 60 {
-		l.Totals = [60]AccElem{}
-		return
-	}
-	for l.LastMin != t {
-		// Clear next element.
-		idx := (l.LastMin + 1) % 60
-		l.Totals[idx] = AccElem{}
-		l.LastMin++
-	}
 }
 
 // BucketStatsMap captures bucket statistics for all buckets
@@ -185,12 +97,6 @@ type BucketReplicationStats struct {
 	PendingCount int64 `json:"pendingReplicationCount"`
 	// Total number of failed operations including metadata updates
 	FailedCount int64 `json:"failedReplicationCount"`
-}
-
-func newBucketReplicationStats() *BucketReplicationStats {
-	return &BucketReplicationStats{
-		Stats: make(map[string]*BucketReplicationStat),
-	}
 }
 
 // Empty returns true if there are no target stats
@@ -272,14 +178,6 @@ func (bs *BucketReplicationStat) hasReplicationUsage() bool {
 	return bs.FailStats.SinceUptime.Count > 0 ||
 		bs.ReplicatedSize > 0 ||
 		bs.ReplicaSize > 0
-}
-
-func (bs *BucketReplicationStat) updateXferRate(sz int64, duration time.Duration) {
-	if sz > minLargeObjSize {
-		bs.XferRateLrg.addSize(sz, duration)
-	} else {
-		bs.XferRateSml.addSize(sz, duration)
-	}
 }
 
 // RMetricName - name of replication metric

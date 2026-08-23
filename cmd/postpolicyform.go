@@ -32,7 +32,6 @@ import (
 	"github.com/minio/minio-go/v7/pkg/encrypt"
 	"github.com/minio/minio-go/v7/pkg/set"
 	xhttp "github.com/minio/minio/internal/http"
-	"github.com/minio/minio/internal/s3select/jstream"
 )
 
 // startWithConds - map which indicates if a given condition supports starts-with policy operator
@@ -119,35 +118,48 @@ type PostPolicyForm struct {
 	}
 }
 
-// implemented to ensure that duplicate keys in JSON
-// are merged together into a single JSON key, also
-// to remove any extraneous JSON bodies.
-//
-// Go stdlib doesn't support parsing JSON with duplicate
-// keys, so we need to use this technique to merge the
-// keys.
+// sanitizePolicy checks for duplicate top-level keys in the JSON policy
+// and rejects the input if any are found. It returns a reader with the
+// validated JSON content.
 func sanitizePolicy(r io.Reader) (io.Reader, error) {
-	var buf bytes.Buffer
-	e := json.NewEncoder(&buf)
-	d := jstream.NewDecoder(r, 0).ObjectAsKVS().MaxDepth(10)
+	raw, err := io.ReadAll(r)
+	if err != nil {
+		return nil, err
+	}
+
+	// Use json.Decoder with Token() to detect duplicate top-level keys.
+	d := json.NewDecoder(bytes.NewReader(raw))
+	t, err := d.Token()
+	if err != nil {
+		return nil, err
+	}
+	if delim, ok := t.(json.Delim); !ok || delim != '{' {
+		return nil, fmt.Errorf("expected JSON object")
+	}
+
 	sset := set.NewStringSet()
-	for mv := range d.Stream() {
-		if mv.ValueType == jstream.Object {
-			// This is a JSON object type (that preserves key order)
-			kvs, ok := mv.Value.(jstream.KVS)
-			if ok {
-				for _, kv := range kvs {
-					if sset.Contains(kv.Key) {
-						// Reject duplicate conditions or expiration.
-						return nil, fmt.Errorf("input policy has multiple %s, please fix your client code", kv.Key)
-					}
-					sset.Add(kv.Key)
-				}
-			}
-			e.Encode(kvs)
+	for d.More() {
+		t, err = d.Token()
+		if err != nil {
+			return nil, err
+		}
+		key, ok := t.(string)
+		if !ok {
+			return nil, fmt.Errorf("expected string key in JSON object")
+		}
+		if sset.Contains(key) {
+			return nil, fmt.Errorf("input policy has multiple %s, please fix your client code", key)
+		}
+		sset.Add(key)
+
+		// Skip the value associated with this key.
+		var value json.RawMessage
+		if err := d.Decode(&value); err != nil {
+			return nil, err
 		}
 	}
-	return &buf, d.Err()
+
+	return bytes.NewReader(raw), nil
 }
 
 // parsePostPolicyForm - Parse JSON policy string into typed PostPolicyForm structure.

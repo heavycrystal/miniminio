@@ -555,7 +555,7 @@ func AuthMiddleware(h http.Handler) http.Handler {
 		if !globalIAMSys.IsAllowed(policy.Args{
 			AccountName:     cred.AccessKey,
 			Groups:          cred.Groups,
-			Action:          policy.PrometheusAdminAction,
+			Action:          policy.Action(policy.PrometheusAdminAction),
 			ConditionValues: getConditionValues(r, "", cred),
 			IsOwner:         owner,
 			Claims:          cred.Claims,

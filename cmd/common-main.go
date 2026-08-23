@@ -30,7 +30,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -40,25 +39,21 @@ import (
 	"github.com/dustin/go-humanize"
 	fcolor "github.com/fatih/color"
 	"github.com/go-openapi/loads"
-	"github.com/inconshreveable/mousetrap"
-	dns2 "github.com/miekg/dns"
 	"github.com/minio/cli"
-	consoleapi "github.com/minio/console/api"
-	"github.com/minio/console/api/operations"
-	consoleoauth2 "github.com/minio/console/pkg/auth/idp/oauth2"
-	consoleCerts "github.com/minio/console/pkg/certs"
-	"github.com/minio/kms-go/kes"
 	"github.com/minio/madmin-go/v3"
 	"github.com/minio/minio-go/v7"
 	"github.com/minio/minio-go/v7/pkg/set"
 	"github.com/minio/minio/internal/auth"
+	"github.com/minio/minio/internal/certs"
 	"github.com/minio/minio/internal/color"
 	"github.com/minio/minio/internal/config"
+	consoleapi "github.com/minio/minio/internal/console/api"
+	"github.com/minio/minio/internal/console/api/operations"
+	consoleCerts "github.com/minio/minio/internal/console/pkg/certs"
+	"github.com/minio/minio/internal/env"
 	"github.com/minio/minio/internal/kms"
 	"github.com/minio/minio/internal/logger"
-	"github.com/minio/pkg/v3/certs"
 	"github.com/minio/pkg/v3/console"
-	"github.com/minio/pkg/v3/env"
 	xnet "github.com/minio/pkg/v3/net"
 	"golang.org/x/term"
 )
@@ -76,17 +71,6 @@ func init() {
 	}
 	if env.Get("NO_COLOR", "") != "" || env.Get("TERM", "") == "dumb" {
 		color.TurnOff()
-	}
-
-	if runtime.GOOS == "windows" {
-		if mousetrap.StartedByExplorer() {
-			fmt.Printf("Don't double-click %s\n", os.Args[0])
-			fmt.Println("You need to open cmd.exe/PowerShell and run it from the command line")
-			fmt.Println("Refer to the docs here on how to run it as a Windows Service https://github.com/minio/minio-service/tree/master/windows")
-			fmt.Println("Press the Enter Key to Exit")
-			fmt.Scanln()
-			os.Exit(1)
-		}
 	}
 
 	logger.Init(GOPATH, GOROOT)
@@ -161,10 +145,6 @@ func minioConfigToConsoleFeatures() {
 			os.Setenv("CONSOLE_PROMETHEUS_AUTH_TOKEN", value)
 		}
 	}
-	// Enable if LDAP is enabled.
-	if globalIAMSys.LDAPConfig.Enabled() {
-		os.Setenv("CONSOLE_LDAP_ENABLED", config.EnableOn)
-	}
 	// Handle animation in welcome page
 	if value := env.Get(config.EnvBrowserLoginAnimation, "on"); value != "" {
 		os.Setenv("CONSOLE_ANIMATED_LOGIN", value)
@@ -200,33 +180,6 @@ func minioConfigToConsoleFeatures() {
 		os.Setenv("CONSOLE_SECURE_REFERRER_POLICY", valueRefer)
 	}
 
-	globalSubnetConfig.ApplyEnv()
-}
-
-func buildOpenIDConsoleConfig() consoleoauth2.OpenIDPCfg {
-	pcfgs := globalIAMSys.OpenIDConfig.ProviderCfgs
-	m := make(map[string]consoleoauth2.ProviderConfig, len(pcfgs))
-	for name, cfg := range pcfgs {
-		callback := getConsoleEndpoints()[0] + "/oauth_callback"
-		if cfg.RedirectURI != "" {
-			callback = cfg.RedirectURI
-		}
-		m[name] = consoleoauth2.ProviderConfig{
-			URL:                     cfg.URL.String(),
-			DisplayName:             cfg.DisplayName,
-			ClientID:                cfg.ClientID,
-			ClientSecret:            cfg.ClientSecret,
-			HMACSalt:                globalDeploymentID(),
-			HMACPassphrase:          cfg.ClientID,
-			Scopes:                  strings.Join(cfg.DiscoveryDoc.ScopesSupported, ","),
-			Userinfo:                cfg.ClaimUserinfo,
-			RedirectCallbackDynamic: cfg.RedirectURIDynamic,
-			RedirectCallback:        callback,
-			EndSessionEndpoint:      cfg.DiscoveryDoc.EndSessionEndpoint,
-			RoleArn:                 cfg.GetRoleArn(),
-		}
-	}
-	return m
 }
 
 func initConsoleServer() (*consoleapi.Server, error) {
@@ -267,9 +220,7 @@ func initConsoleServer() (*consoleapi.Server, error) {
 
 	// Pass in console application config. This needs to happen before the
 	// ConfigureAPI() call.
-	consoleapi.GlobalMinIOConfig = consoleapi.MinIOConfig{
-		OpenIDProviders: buildOpenIDConsoleConfig(),
-	}
+	consoleapi.GlobalMinIOConfig = consoleapi.MinIOConfig{}
 
 	server := consoleapi.NewServer(api)
 	// register all APIs
@@ -294,40 +245,8 @@ func initConsoleServer() (*consoleapi.Server, error) {
 	return server, nil
 }
 
-// Check for updates and print a notification message
+// checkUpdate is a no-op: self-update functionality has been removed.
 func checkUpdate(mode string) {
-	updateURL := minioReleaseInfoURL
-	if runtime.GOOS == globalWindowsOSName {
-		updateURL = minioReleaseWindowsInfoURL
-	}
-
-	u, err := url.Parse(updateURL)
-	if err != nil {
-		return
-	}
-
-	if currentReleaseTime.IsZero() {
-		return
-	}
-
-	_, lrTime, err := getLatestReleaseTime(u, 2*time.Second, mode)
-	if err != nil {
-		return
-	}
-
-	var older time.Duration
-	var downloadURL string
-	if lrTime.After(currentReleaseTime) {
-		older = lrTime.Sub(currentReleaseTime)
-		downloadURL = getDownloadURL(releaseTimeToReleaseTag(lrTime))
-	}
-
-	updateMsg := prepareUpdateMessage(downloadURL, older)
-	if updateMsg == "" {
-		return
-	}
-
-	logger.Info(prepareUpdateMessage("Run `mc admin update ALIAS`", lrTime.Sub(currentReleaseTime)))
 }
 
 func newConfigDir(dir string, dirSet bool, getDefaultDir func() string) (*ConfigDir, error) {
@@ -426,8 +345,6 @@ func buildServerCtxt(ctx *cli.Context, ctxt *serverCtxt) (err error) {
 		ctxt.MemLimit = memAvailable
 	}
 
-	ctxt.FTP = ctx.StringSlice("ftp")
-	ctxt.SFTP = ctx.StringSlice("sftp")
 	ctxt.Interface = ctx.String("interface")
 	ctxt.UserTimeout = ctx.Duration("conn-user-timeout")
 	ctxt.SendBufSize = ctx.Int("send-buf-size")
@@ -762,7 +679,7 @@ func serverHandleEnvVars() {
 	domains := env.Get(config.EnvDomain, "")
 	if len(domains) != 0 {
 		for domainName := range strings.SplitSeq(domains, config.ValueSeparator) {
-			if _, ok := dns2.IsDomainName(domainName); !ok {
+			if !isDomainName(domainName) {
 				logger.Fatal(config.ErrInvalidDomainValue(nil).Msgf("Unknown value `%s`", domainName),
 					"Invalid MINIO_DOMAIN value in environment variable")
 			}
@@ -882,7 +799,7 @@ func autoGenerateRootCredentials() auth.Credentials {
 	}
 
 	aKey, err := GlobalKMS.MAC(GlobalContext, &kms.MACRequest{Message: []byte("root access key")})
-	if IsErrIgnored(err, kes.ErrNotAllowed, kms.ErrNotSupported, errors.ErrUnsupported, kms.ErrPermission) {
+	if IsErrIgnored(err, kms.ErrNotSupported, errors.ErrUnsupported, kms.ErrPermission) {
 		// If we don't have permission to compute the HMAC, don't change the cred.
 		return globalActiveCred
 	}
@@ -1061,4 +978,66 @@ func (a bgCtx) Deadline() (deadline time.Time, ok bool) {
 
 func (a bgCtx) Value(key any) any {
 	return a.parent.Value(key)
+}
+
+// isDomainName checks if a string is a presentation-format domain name.
+// Copied verbatim from the Go standard library (net/dnsclient.go, isDomainName),
+// which does not export it. BSD-3-Clause, Copyright (c) The Go Authors.
+func isDomainName(s string) bool {
+	// The root domain name is valid. See golang.org/issue/45715.
+	if s == "." {
+		return true
+	}
+
+	// See RFC 1035, RFC 3696.
+	// Presentation format has dots before every label except the first, and the
+	// terminal empty label is optional here because we assume fully-qualified
+	// (absolute) input. We must therefore reserve space for the first and last
+	// labels' length octets in wire format, where they are necessary and the
+	// maximum total length is 255.
+	// So our _effective_ maximum is 253, but 254 is not rejected if the last
+	// character is a dot.
+	l := len(s)
+	if l == 0 || l > 254 || l == 254 && s[l-1] != '.' {
+		return false
+	}
+
+	last := byte('.')
+	nonNumeric := false // true once we've seen a letter or hyphen
+	partlen := 0
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		default:
+			return false
+		case 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || c == '_':
+			nonNumeric = true
+			partlen++
+		case '0' <= c && c <= '9':
+			// fine
+			partlen++
+		case c == '-':
+			// Byte before dash cannot be dot.
+			if last == '.' {
+				return false
+			}
+			partlen++
+			nonNumeric = true
+		case c == '.':
+			// Byte before dot cannot be dot, dash.
+			if last == '.' || last == '-' {
+				return false
+			}
+			if partlen > 63 || partlen == 0 {
+				return false
+			}
+			partlen = 0
+		}
+		last = c
+	}
+	if last == '-' || partlen > 63 {
+		return false
+	}
+
+	return nonNumeric
 }

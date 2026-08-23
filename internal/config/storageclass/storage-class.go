@@ -27,8 +27,8 @@ import (
 
 	"github.com/dustin/go-humanize"
 	"github.com/minio/minio/internal/config"
+	"github.com/minio/minio/internal/env"
 	"github.com/minio/minio/internal/logger"
-	"github.com/minio/pkg/v3/env"
 )
 
 // Standard constants for all storage class

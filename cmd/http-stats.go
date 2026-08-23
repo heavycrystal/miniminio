@@ -250,25 +250,6 @@ type inOutBytes struct {
 	Out uint64
 }
 
-// Return S3 total input bytes for input bucket
-func (s *bucketConnStats) getS3InOutBytes() map[string]inOutBytes {
-	s.RLock()
-	defer s.RUnlock()
-
-	if len(s.stats) == 0 {
-		return nil
-	}
-
-	bucketStats := make(map[string]inOutBytes, len(s.stats))
-	for k, v := range s.stats {
-		bucketStats[k] = inOutBytes{
-			In:  v.s3InputBytes,
-			Out: v.s3OutputBytes,
-		}
-	}
-	return bucketStats
-}
-
 // Return S3 total input/output bytes for each
 func (s *bucketConnStats) getBucketS3InOutBytes(buckets []string) map[string]inOutBytes {
 	s.RLock()
